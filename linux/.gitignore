@@ -1,3 +1,4 @@
 /target
+/outputs
 *.gresource
 build-info.json

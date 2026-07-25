@@ -88,6 +88,22 @@ cargo run -- path/to/file.md   # CLI 打开 .md
 
 依赖 `libgtk-4-dev` 与 `libwebkitgtk-6.0-dev`，Rust ≥ 1.74。`.desktop` 已声明 `MimeType=text/markdown;`，外部 http(s) 链接交系统浏览器，编辑器可配置（`code` / `typora` 等命令，argv 直起不经 shell）。
 
+### Linux TUI
+
+TUI 是独立 crate（`tui/`，构建在 `tui/` 下），发布脚本仍在 `linux/scripts/`：
+
+```bash
+cd tui
+cargo build --release                                # 出 mdreader-tui（纯 Rust，无 GTK 依赖）
+cargo test                                           # 单测
+cd ../linux
+./scripts/build-tui.sh                               # 打版本化 tarball 到 outputs/
+./scripts/install.sh --tui                           # 用户级安装：binary + 终端 .desktop
+mdreader-tui path/to/file.md                         # 终端里读 .md
+```
+
+同一套数据层（缓存/会话/主题），在无桌面/headless/SSH 环境也能用。键位：`Tab` 库/大纲、`j/k` 选择、`Enter` 打开/跳转、`J/K` 滚动、`Ctrl-f/b` 翻页、`o` 隐藏侧栏、`t` 切主题、`q` 退出。
+
 ## Windows
 
 ```powershell

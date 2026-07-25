@@ -72,14 +72,18 @@ MDreader/
 │   │   ├── ContentView.swift      # 主窗口
 │   │   └── render/                # WKWebView 渲染 + Swift 版工具逻辑
 │   └── Tests/                     # XCTest 单元测试
-├── linux/                         # Linux 工程（cargo + GTK4 + WebKitGTK6）
-│   ├── Cargo.toml                 # cargo = build + test 入口
-│   ├── build.rs                   # 编译 render.gresource.xml 内嵌 ../shared/render
+├── linux/                         # Linux GUI 工程（cargo + GTK4 + WebKitGTK6）
+│   ├── Cargo.toml                 # cargo = build + test 入口；feature=gui（默认），依赖 tui 的 mdreader_core lib
+│   ├── build.rs                   # 编译 render.gresource.xml 内嵌 ../shared/render（gui only）
 │   ├── resources/                 # render.gresource.xml、icons
-│   ├── data/                      # .desktop（StartupWMClass=mdreader）、.metainfo.xml
-│   ├── scripts/install.sh         # 用户级桌面安装：binary + .desktop + icons + metainfo；--set-default 设默认 / --uninstall 卸载
-│   └── src/                       # Rust 源码（main / app / render / store / ui）
-│       └── render/                # WebKitWebView 渲染 + Rust 版工具逻辑
+│   ├── data/                      # .desktop（GUI StartupWMClass=mdreader + TUI Terminal=true）、.metainfo.xml
+│   ├── scripts/install.sh         # 用户级安装：GUI（binary+.desktop+icons+metainfo）/ --tui（binary+.desktop）；--set-default / --uninstall
+│   ├── scripts/build-tui.sh       # 构建 TUI（在 ../tui 下）+ strip + 版本化 tarball → outputs/
+│   └── src/                       # Rust 源码（GUI app + 共享 lib：render / store / util）
+│       └── render/                # WebKitWebView 渲染（gui）+ Rust 版工具逻辑（共享）
+├── tui/                           # 跨平台 TUI 工程（纯 Rust，macOS/Linux；lib = mdreader_core，bin = mdreader-tui）
+│   ├── Cargo.toml                 # lib（mdreader_core）+ bin（mdreader-tui），无 GTK/WebKit 依赖
+│   └── src/                       # lib + tui app（render / store / util，与 linux 共享同一份逻辑）
 ├── windows/                       # Windows 工程（dotnet + WinUI 3 + WebView2）
 │   ├── MDreader.sln
 │   ├── MDreader/                  # C# 源码（App / MainWindow / LibraryModel）
@@ -128,14 +132,26 @@ xcodebuild -project MDreader.xcodeproj -scheme MDreader -destination 'platform=m
 node --test shared/render/render.test.js
 ```
 
-**Linux**（在 `linux/` 下，需 `libgtk-4-dev` + `libwebkitgtk-6.0-dev`，Rust ≥ 1.74）：
+**Linux**（在 `linux/` 下，GUI 需 `libgtk-4-dev` + `libwebkitgtk-6.0-dev`，Rust ≥ 1.74）：
 ```
-cargo build --release          # 出二进制 mdreader
+cargo build --release          # 出 GUI 二进制 mdreader（默认 feature=gui）
 cargo test                     # 纯逻辑单测（hash / fence / svg / mermaid / cache …）
 cargo run -- path/to/file.md   # CLI 入口：打开 .md
 ./scripts/install.sh           # 装进 GNOME 应用列表 + 注册为 .md handler（用户级，免 root）
 ./scripts/install.sh --set-default   # 同时设为 .md 默认打开方式
 ```
+
+**Linux TUI**（在 `tui/` 下构建，**纯 Rust，无 GTK/WebKit 依赖**，可在任意能跑 cargo 的平台构建；发布脚本在 `linux/scripts/`）：
+```
+cd tui
+cargo build --release                         # 出 TUI 二进制 mdreader-tui
+cargo test                                    # 同一套单测（与 GUI 共享：hash / fence / svg / mermaid / cache …）
+cargo run --bin mdreader-tui -- path/to/file.md
+cd ../linux
+./scripts/build-tui.sh                        # 构建 + strip + 打版本化 tarball 到 outputs/
+./scripts/install.sh --tui                    # 用户级安装：binary + Terminal=true .desktop
+```
+TUI 是独立 crate（`tui/`），与 GUI 共享 `mdreader_core` 纯逻辑层（缓存/会话/主题/渲染预处理），在无桌面环境（headless / SSH）也能用。
 
 **Windows**（在 `windows/` 下，需 .NET 8 SDK，最低 Win10 1809）：
 ```

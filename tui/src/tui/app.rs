@@ -347,7 +347,7 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     f.render_widget(bottom, chunks[2]);
 }
 
-fn build_library_items(app: &App) -> Vec<ListItem> {
+fn build_library_items(app: &App) -> Vec<ListItem<'_>> {
     let mut items = Vec::new();
     // group by date bucket (simplified: flat list with bucket headers)
     let now = chrono::Local::now().timestamp_millis();
@@ -375,7 +375,7 @@ fn build_library_items(app: &App) -> Vec<ListItem> {
     items
 }
 
-fn build_outline_items(app: &App) -> Vec<ListItem> {
+fn build_outline_items(app: &App) -> Vec<ListItem<'_>> {
     match &app.current {
         Some(doc) => {
             if doc.headings.is_empty() {
