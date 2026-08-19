@@ -164,6 +164,12 @@ Windows 端本地 macOS/Linux 无法 build（WinUI 3/WebView2 仅 Windows），�
 
 **缩放（Zoom）**：工具栏 −/百分比/+/重置 + 快捷键 ⌘+/⌘−/⌘0；WKWebView `pageZoom` 缩放正文，outline 字体同步缩放（30%–300%）。
 
+**窗口标签与会话（Window Tabs / Session）**：原生 tab 仍由多个 SwiftUI `WindowGroup(for: UUID.self)` 文档窗口组成，但禁止遍历或修改 `NSApp.windows`。每个 `ContentView` 必须通过 `DocumentWindowProbe` 登记其确切 `NSWindow`，`WindowTabber` 只接受已登记且带标题栏的非 `NSPanel` 文档窗口，并按文档 UUID 配对后调用 `addTabbedWindow`；Tooltip、Settings、About 等临时窗口不得进入标签协调器。`SessionStore` 按窗口记录全部打开文档和当前文档，关闭 tab 时移除、应用退出时保留，并兼容旧版仅含 `lastDocID` 的 `session.json`；启动时过滤已删除文档并恢复其余 tabs。
+
+**WebView 重载语义（Reload）**：Swift `ReaderModel` / `MarkdownWebView.Coordinator` 是当前文档 payload 的唯一权威来源。document-start bridge 只能安装无内容的静态 API，不得嵌入创建 WebView 时的 Markdown 快照；每次 `shared/render/index.html` 导航完成都必须重新注入当前 payload 并渲染，以覆盖 WKWebView 右键 Reload、Reload From Origin（丢弃缓存/中间态）和从外部链接返回文档。http(s) 等外部页面禁止注入本地文档内容。
+
+**macOS 文件导出语义（Save As / PDF）**：应用保持只读；“另存为…”通过系统 `NSSavePanel` 将 `ReaderModel.markdown` 的 UTF-8 原文导出为 `.md` 副本，不改变当前文档的 `currentSourceURL`、缓存 UUID 或文件监听关系，默认文件名由当前标题生成，快捷键为 `⇧⌘S`。Markdown 另存为使用保存型图标；“导出 PDF”必须使用文档/PDF 语义图标，禁止复用会被理解为保存源文件的 `square.and.arrow.down`。PDF 导出必须在生成前从最终 DOM 采集 `h1…h6` 的标题、层级和纵坐标，生成后用 PDFKit 写入可跳转的 `PDFOutline`；书签层级以最近的较低级标题为父级，跳级标题不得丢失，空标题不生成书签。
+
 ### Linux 里程碑（Rust + GTK4 + WebKitGTK6，复用 shared/render）
 
 1. **LM1 脚手架**：cargo 工程、空 GTK4 窗口 + WebKitGTK6、`build.rs` 把 `../shared/render` 编进 GResource，`mdreader://` 自定义 scheme 同源加载；`cargo build` 出二进制。✅（已验证：sample.md 经 marked + highlight + KaTeX + Mermaid + inline-SVG + 表格 + 任务列表完整渲染）

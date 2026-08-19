@@ -38,7 +38,7 @@ struct MarkdownWebView: NSViewRepresentable {
         let ucc = config.userContentController
         ucc.add(context.coordinator, name: "mdreaderNative")
         ucc.addUserScript(WKUserScript(
-            source: context.coordinator.bridgeScript(),
+            source: Coordinator.bridgeBootstrapScript(),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -90,30 +90,60 @@ struct MarkdownWebView: NSViewRepresentable {
 
         if returnRequest != coord.lastReturnRequest {
             coord.lastReturnRequest = returnRequest
-            coord.pendingReload = true
             let renderDir = Bundle.main.resourceURL!.appendingPathComponent("shared/render")
             webView.loadFileURL(renderDir.appendingPathComponent("index.html"), allowingReadAccessTo: renderDir)
         }
 
-        guard coord.hasRendered else { return }
+        guard coord.hasRendered, Coordinator.isRendererURL(webView.url) else { return }
         guard coord.lastMarkdown != markdown || coord.lastDark != isDark else { return }
-        coord.lastMarkdown = markdown
-        coord.lastDark = isDark
-        let js = "window.__mdrPayload = \(coord.payloadJSON()); if (window.MDreader) { window.MDreader.render(); }"
-        webView.evaluateJavaScript(js)
+        coord.renderCurrentDocument(in: webView)
     }
 
     static func exportPDF(_ webView: WKWebView) {
-        webView.createPDF { result in
+        webView.evaluateJavaScript(pdfOutlineSnapshotScript()) { value, _ in
+            let snapshot = (value as? String).flatMap(PDFOutlineSnapshot.decode(json:))
             DispatchQueue.main.async {
-                guard case .success(let data) = result else { return }
-                let panel = NSSavePanel()
-                panel.allowedContentTypes = [UTType.pdf]
-                panel.nameFieldStringValue = "MDreader.pdf"
-                guard panel.runModal() == .OK, let url = panel.url else { return }
-                try? data.write(to: url)
+                webView.createPDF { result in
+                    DispatchQueue.main.async {
+                        guard case .success(let data) = result else { return }
+                        let outlinedData = PDFOutlineWriter.addingOutline(
+                            to: data,
+                            snapshot: snapshot
+                        )
+                        let panel = NSSavePanel()
+                        panel.allowedContentTypes = [UTType.pdf]
+                        panel.nameFieldStringValue = "MDreader.pdf"
+                        guard panel.runModal() == .OK, let url = panel.url else { return }
+                        try? outlinedData.write(to: url)
+                    }
+                }
             }
         }
+    }
+
+    static func pdfOutlineSnapshotScript() -> String {
+        """
+        (function(){
+          var root = document.documentElement;
+          var body = document.body;
+          var height = Math.max(
+            1,
+            root ? root.scrollHeight : 0,
+            root ? root.offsetHeight : 0,
+            body ? body.scrollHeight : 0,
+            body ? body.offsetHeight : 0,
+            window.innerHeight || 0
+          );
+          var headings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6')).map(function(el){
+            return {
+              level: parseInt(el.tagName.substring(1), 10),
+              text: (el.textContent || '').trim(),
+              y: Math.max(0, el.getBoundingClientRect().top + (window.scrollY || 0))
+            };
+          });
+          return JSON.stringify({documentHeight: height, headings: headings});
+        })();
+        """
     }
 
     static func dropScript() -> String {
@@ -198,7 +228,6 @@ struct MarkdownWebView: NSViewRepresentable {
         var lastScrollRequest: Int? = nil
         var lastExportRequest: Int = 0
         var lastReturnRequest: Int = 0
-        var pendingReload = false
         var onDropText: ((String, String) -> Void)?
         var onOutline: (([OutlineItem]) -> Void)?
         var onActiveHeading: ((Int) -> Void)?
@@ -225,17 +254,15 @@ struct MarkdownWebView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            if pendingReload {
-                pendingReload = false
-                let js = "window.__mdrPayload = \(payloadJSON()); if (window.MDreader) { window.MDreader.render(); }"
-                webView.evaluateJavaScript(js)
-            }
+            guard Self.isRendererURL(webView.url) else { return }
+            hasRendered = true
+            renderCurrentDocument(in: webView)
         }
 
-        func bridgeScript() -> String {
+        static func bridgeBootstrapScript() -> String {
             """
             (function(){
-              window.__mdrPayload = \(payloadJSON());
+              window.__mdrPayload = {md:"",dark:false,svgs:[]};
               window.mdreaderNative = {
                 getMarkdown: function(){ return window.__mdrPayload.md; },
                 getDark: function(){ return window.__mdrPayload.dark; },
@@ -246,6 +273,18 @@ struct MarkdownWebView: NSViewRepresentable {
               };
             })();
             """
+        }
+
+        static func isRendererURL(_ url: URL?) -> Bool {
+            guard let url, url.isFileURL, url.lastPathComponent == "index.html" else { return false }
+            return url.deletingLastPathComponent().lastPathComponent == "render"
+        }
+
+        func renderCurrentDocument(in webView: WKWebView) {
+            lastMarkdown = markdown
+            lastDark = isDark
+            let js = "window.__mdrPayload = \(payloadJSON()); if (window.MDreader) { window.MDreader.render(); }"
+            webView.evaluateJavaScript(js)
         }
 
         func payloadJSON() -> String {

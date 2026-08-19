@@ -45,6 +45,33 @@ final class ReaderModelTests: XCTestCase {
         XCTAssertEqual(model.zoom, 1.0)
     }
 
+    func testMarkdownFilenameSanitizesTitleAndAddsExtension() {
+        XCTAssertEqual(ReaderModel.markdownFilename(for: "  报告:第一/版  "), "报告-第一-版.md")
+        XCTAssertEqual(ReaderModel.markdownFilename(for: "notes.MD"), "notes.MD")
+        XCTAssertEqual(ReaderModel.markdownFilename(for: "  "), "MDreader.md")
+    }
+
+    func testSaveCurrentMarkdownWritesUTF8CopyWithoutChangingSource() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sourceURL = dir.appendingPathComponent("source.md")
+        let targetURL = dir.appendingPathComponent("copy.md")
+        let body = "# 标题\n\nUTF-8: café 🚀\n"
+        try body.write(to: sourceURL, atomically: true, encoding: .utf8)
+
+        let model = makeModel()
+        model.open(sourceURL)
+        let originalSourceURL = model.currentSourceURL
+        model.markdown = body
+
+        try model.saveCurrentMarkdown(to: targetURL)
+
+        XCTAssertEqual(try Data(contentsOf: targetURL), Data(body.utf8))
+        XCTAssertEqual(model.currentSourceURL, originalSourceURL)
+        XCTAssertEqual(model.title, "source")
+    }
+
     func testResolveDarkPerDocOverrideWins() {
         for pref in [ThemePref.system, .light, .dark] {
             for sys in [false, true] {
@@ -126,6 +153,20 @@ final class ReaderModelTests: XCTestCase {
         let model = makeModel(repository: repo, session: session)
         model.open(url)
         XCTAssertEqual(session.lastDocID, repo.all().first?.id)
+    }
+
+    func testOpeningAnotherDocumentInSameWindowReplacesSessionTab() throws {
+        let (repo, session) = try makeRepo()
+        repo.cache(title: "First", markdown: "# First", sourceURI: nil)
+        repo.cache(title: "Second", markdown: "# Second", sourceURI: nil)
+        let model = makeModel(repository: repo, session: session)
+        model.refreshDocs()
+
+        model.openCached(try XCTUnwrap(model.docs.first(where: { $0.title == "First" })))
+        model.openCached(try XCTUnwrap(model.docs.first(where: { $0.title == "Second" })))
+
+        XCTAssertEqual(session.openDocIDs.count, 1)
+        XCTAssertEqual(session.openDocIDs.first, model.currentDocID)
     }
 
     private func writeSource(_ name: String, _ body: String) throws -> URL {

@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     let initialDocID: UUID?
@@ -7,9 +8,13 @@ struct ContentView: View {
     @Environment(\.mdZoomStore) private var zoomStore
     @Environment(\.mdThemeStore) private var themeStore
     @Environment(\.mdSessionStore) private var sessionStore
+    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var settingsStore: SettingsStore
     @Environment(\.colorScheme) private var systemColorScheme
     @StateObject private var model = ReaderModel()
+    @State private var restoreTabIDs: [UUID] = []
+    @State private var didRestoreTabs = false
+    @State private var saveAsErrorMessage: String?
 
     var body: some View {
         NavigationSplitView {
@@ -62,8 +67,12 @@ struct ContentView: View {
 
                     Divider()
 
+                    Button { presentSaveAsPanel() } label: {
+                        Label("另存为…", systemImage: "square.and.arrow.down")
+                    }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
                     Button { model.exportPDF() } label: {
-                        Label("导出 PDF", systemImage: "square.and.arrow.down")
+                        Label("导出 PDF", systemImage: "doc.richtext")
                     }
                     Button { model.editCurrent() } label: {
                         Label("编辑", systemImage: "pencil")
@@ -82,6 +91,18 @@ struct ContentView: View {
         // sync with the body — pinned docs recolor the whole window, not just the WebView.
         .preferredColorScheme(model.isDark ? .dark : .light)
         .environmentObject(model)
+        .background {
+            DocumentWindowProbe { window in
+                model.documentWindow = window
+                WindowTabber.register(
+                    window: window,
+                    documentID: model.currentDocID ?? initialDocID,
+                    onClose: { sessionStore?.closeWindow(model.windowSessionID) },
+                    onActivate: { sessionStore?.selectWindow(model.windowSessionID) }
+                )
+                restoreTabsIfReady()
+            }
+        }
         .onAppear {
             model.repository = repository
             model.zoomStore = zoomStore
@@ -93,9 +114,12 @@ struct ContentView: View {
             if let id = initialDocID, let doc = model.docs.first(where: { $0.id == id }) {
                 model.openCached(doc)
             } else if initialDocID == nil {
-                model.restoreLastDoc()
+                restoreSession()
             }
-            configureTabbing()
+        }
+        .onChange(of: model.currentDocID) { _, documentID in
+            guard let window = model.documentWindow else { return }
+            WindowTabber.updateDocumentID(documentID, for: window)
         }
         .onChange(of: systemColorScheme) { _, newScheme in
             model.setSystemDark(newScheme == .dark)
@@ -104,12 +128,66 @@ struct ContentView: View {
             model.reapplyThemeIfUnpinned()
         }
         .onOpenURL { url in model.open(url) }
-    }
-
-    private func configureTabbing() {
-        for window in NSApp.windows {
-            window.tabbingMode = .preferred
-            window.tabbingIdentifier = "com.mdreader.main"
+        .alert(
+            "无法保存 Markdown",
+            isPresented: Binding(
+                get: { saveAsErrorMessage != nil },
+                set: { if !$0 { saveAsErrorMessage = nil } }
+            )
+        ) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(saveAsErrorMessage ?? "未知错误")
         }
     }
+
+    private func presentSaveAsPanel() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [
+            UTType(exportedAs: "com.mdreader.markdown", conformingTo: .plainText)
+        ]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = model.suggestedMarkdownFilename
+        panel.message = "将当前显示的 Markdown 原文保存为副本"
+
+        let completion: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try model.saveCurrentMarkdown(to: url)
+            } catch {
+                saveAsErrorMessage = error.localizedDescription
+            }
+        }
+
+        if let window = model.documentWindow {
+            panel.beginSheetModal(for: window, completionHandler: completion)
+        } else {
+            completion(panel.runModal())
+        }
+    }
+
+    private func restoreSession() {
+        let validIDs = Set(model.docs.map(\.id))
+        guard let plan = sessionStore?.claimRestorePlan(validDocumentIDs: validIDs) else {
+            model.restoreLastDoc()
+            return
+        }
+        let primaryID = plan.selectedDocID ?? plan.openDocIDs.first
+        if let primaryID, let doc = model.docs.first(where: { $0.id == primaryID }) {
+            model.openCached(doc)
+        }
+        restoreTabIDs = plan.openDocIDs.filter { $0 != primaryID }
+        DispatchQueue.main.async { restoreTabsIfReady() }
+    }
+
+    private func restoreTabsIfReady() {
+        guard !didRestoreTabs, !restoreTabIDs.isEmpty,
+              let source = model.documentWindow else { return }
+        didRestoreTabs = true
+        for id in restoreTabIDs {
+            WindowTabber.openDocAsTab(id: id, source: source, using: openWindow)
+        }
+    }
+
 }

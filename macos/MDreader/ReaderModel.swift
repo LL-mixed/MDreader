@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 final class ReaderModel: ObservableObject {
     static let sampleMarkdown: String = {
@@ -33,7 +34,9 @@ final class ReaderModel: ObservableObject {
     /// UUID of the cached doc backing whatever is currently displayed, regardless
     /// of how it was opened (file, drag-drop, or library). `nil` for the bundled
     /// sample or drag-dropped text with no source. Drives source-change tracking.
-    private(set) var currentDocID: UUID?
+    @Published private(set) var currentDocID: UUID?
+    weak var documentWindow: NSWindow?
+    let windowSessionID = UUID()
     var repository: DocRepository?
     var zoomStore: ZoomStore?
     var themeStore: ThemeStore?
@@ -64,6 +67,7 @@ final class ReaderModel: ObservableObject {
         markdown = Self.sampleMarkdown
         title = "MDreader"
         currentDocID = nil
+        sessionStore?.setDocument(nil, for: windowSessionID)
         currentSourceURL = nil // willSet tears down the watcher
         resetOutline()
         restoreZoom()
@@ -97,7 +101,7 @@ final class ReaderModel: ObservableObject {
         title = (named as NSString).deletingPathExtension
         let cachedID = repository?.cache(title: title, markdown: text, sourceURI: sourceURI)
         currentDocID = cachedID
-        if let cachedID { sessionStore?.setLastDocID(cachedID) }
+        sessionStore?.setDocument(cachedID, for: windowSessionID)
         // Set the URL only after currentDocID is known, so a watcher built from it
         // can resolve the cache UUID. The willSet on currentSourceURL tears down
         // the previous watcher; rebuildWatcherIfNeeded() arms the new one.
@@ -122,7 +126,7 @@ final class ReaderModel: ObservableObject {
         resetOutline()
         restoreZoom()
         restoreTheme()
-        sessionStore?.setLastDocID(doc.id)
+        sessionStore?.setDocument(doc.id, for: windowSessionID)
         if refreshed { refreshDocs() }
         rebuildWatcherIfNeeded()
     }
@@ -152,6 +156,7 @@ final class ReaderModel: ObservableObject {
         if selectedDocID == id { selectedDocID = nil }
         if currentDocID == id {
             currentDocID = nil
+            sessionStore?.setDocument(nil, for: windowSessionID)
             currentSourceURL = nil // willSet tears down the watcher
         }
         refreshDocs()
@@ -173,6 +178,24 @@ final class ReaderModel: ObservableObject {
 
     func exportPDF() {
         exportRequest += 1
+    }
+
+    var suggestedMarkdownFilename: String {
+        Self.markdownFilename(for: title)
+    }
+
+    static func markdownFilename(for title: String) -> String {
+        let invalidCharacters = CharacterSet(charactersIn: "/:")
+        let sanitized = title
+            .components(separatedBy: invalidCharacters)
+            .joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = sanitized.isEmpty ? "MDreader" : sanitized
+        return base.lowercased().hasSuffix(".md") ? base : "\(base).md"
+    }
+
+    func saveCurrentMarkdown(to url: URL) throws {
+        try markdown.write(to: url, atomically: true, encoding: .utf8)
     }
 
     func goBackToDocument() {

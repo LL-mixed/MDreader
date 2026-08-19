@@ -1,78 +1,176 @@
 import AppKit
 import SwiftUI
 
-/// Forces a newly opened document window to appear as a tab of the current window.
+/// Coordinates native AppKit tabs using document windows registered by ContentView.
 ///
-/// SwiftUI's `openWindow` always creates an independent window on macOS; whether a
-/// shared `tabbingIdentifier` + `tabbingMode = .preferred` produces a tab depends on
-/// the system "Prefer tabs when opening documents" setting, whose default ("Manually")
-/// yields a plain window. Here we observe the incoming window and call
-/// `NSWindow.addTabbedWindow(_:ordered:)` so "open in new tab" behaves as a tab
-/// regardless of that system setting.
+/// Only registered, titled document windows receive tab configuration. Transient
+/// AppKit windows such as tooltips, menus, Settings, and About are never inspected
+/// or mutated.
+@MainActor
 enum WindowTabber {
-    private static var pending: PendingTab?
+    private static let tabbingIdentifier = "com.mdreader.main"
+    private static var registrations: [ObjectIdentifier: Registration] = [:]
+    private static var windowsByDocumentID: [UUID: WeakWindow] = [:]
+    private static var pending: [UUID: PendingTab] = [:]
 
-    static func openDocAsTab(id: UUID, using openWindow: OpenWindowAction) {
-        let regular = NSApp.windows.filter { !$0.isKind(of: NSPanel.self) }
-        guard let source = NSApp.keyWindow ?? NSApp.mainWindow ?? regular.first else {
-            openWindow(value: id)
-            return
+    static func register(
+        window: NSWindow,
+        documentID: UUID?,
+        onClose: (() -> Void)? = nil,
+        onActivate: (() -> Void)? = nil
+    ) {
+        guard isDocumentWindow(window) else { return }
+
+        let key = ObjectIdentifier(window)
+        if registrations[key] == nil {
+            window.tabbingMode = .preferred
+            window.tabbingIdentifier = tabbingIdentifier
+            let observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak window] _ in
+                guard let window else { return }
+                Task { @MainActor in unregister(window: window) }
+            }
+            let activateObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: window,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in registrations[key]?.onActivate?() }
+            }
+            registrations[key] = Registration(
+                window: window,
+                closeObserver: observer,
+                activateObserver: activateObserver
+            )
         }
-        let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
-        let token = PendingTab(source: source, existing: existing)
-        pending = token
-        token.begin { openWindow(value: id) }
+
+        registrations[key]?.onClose = onClose
+        registrations[key]?.onActivate = onActivate
+
+        updateDocumentID(documentID, for: window)
+        guard let documentID, let request = pending.removeValue(forKey: documentID) else { return }
+        merge(window, into: request.source)
     }
 
-    private static func clear(_ token: PendingTab) {
-        if pending === token { pending = nil }
+    static func updateDocumentID(_ documentID: UUID?, for window: NSWindow) {
+        let key = ObjectIdentifier(window)
+        guard let registration = registrations[key] else { return }
+
+        if let previousID = registration.documentID,
+           windowsByDocumentID[previousID]?.window === window {
+            windowsByDocumentID.removeValue(forKey: previousID)
+        }
+        registration.documentID = documentID
+        if let documentID {
+            windowsByDocumentID[documentID] = WeakWindow(window)
+        }
+    }
+
+    static func openDocAsTab(id: UUID, source: NSWindow?, using openWindow: OpenWindowAction) {
+        openDocAsTab(id: id, source: source) {
+            openWindow(value: id)
+        }
+    }
+
+    static func openDocAsTab(id: UUID, source: NSWindow?, open: () -> Void) {
+        cleanupReleasedWindows()
+        guard let source, registrations[ObjectIdentifier(source)] != nil else {
+            open()
+            return
+        }
+
+        if let existing = windowsByDocumentID[id]?.window {
+            merge(existing, into: source)
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let request = PendingTab(source: source)
+        pending[id] = request
+        open()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            guard pending[id] === request else { return }
+            pending.removeValue(forKey: id)
+        }
+    }
+
+    private static func isDocumentWindow(_ window: NSWindow) -> Bool {
+        !(window is NSPanel) && window.styleMask.contains(.titled)
+    }
+
+    private static func merge(_ target: NSWindow, into source: NSWindow?) {
+        guard let source, source !== target,
+              registrations[ObjectIdentifier(source)] != nil,
+              registrations[ObjectIdentifier(target)] != nil else { return }
+        if source.tabbedWindows?.contains(where: { $0 === target }) == true { return }
+        source.addTabbedWindow(target, ordered: .above)
+    }
+
+    private static func unregister(window: NSWindow) {
+        let key = ObjectIdentifier(window)
+        guard let registration = registrations.removeValue(forKey: key) else { return }
+        NotificationCenter.default.removeObserver(registration.closeObserver)
+        NotificationCenter.default.removeObserver(registration.activateObserver)
+        if let documentID = registration.documentID,
+           windowsByDocumentID[documentID]?.window === window {
+            windowsByDocumentID.removeValue(forKey: documentID)
+        }
+        registration.onClose?()
+        pending = pending.filter { $0.value.source !== window }
+    }
+
+    private static func cleanupReleasedWindows() {
+        windowsByDocumentID = windowsByDocumentID.filter { $0.value.window != nil }
+        registrations = registrations.filter { $0.value.window != nil }
+        pending = pending.filter { $0.value.source != nil }
+    }
+
+    static func resetForTesting() {
+        for registration in registrations.values {
+            NotificationCenter.default.removeObserver(registration.closeObserver)
+            NotificationCenter.default.removeObserver(registration.activateObserver)
+        }
+        registrations.removeAll()
+        windowsByDocumentID.removeAll()
+        pending.removeAll()
+    }
+
+    static var registeredWindowCountForTesting: Int {
+        cleanupReleasedWindows()
+        return registrations.count
+    }
+
+    private final class Registration {
+        weak var window: NSWindow?
+        var documentID: UUID?
+        var onClose: (() -> Void)?
+        var onActivate: (() -> Void)?
+        let closeObserver: NSObjectProtocol
+        let activateObserver: NSObjectProtocol
+
+        init(window: NSWindow, closeObserver: NSObjectProtocol, activateObserver: NSObjectProtocol) {
+            self.window = window
+            self.closeObserver = closeObserver
+            self.activateObserver = activateObserver
+        }
     }
 
     private final class PendingTab {
-        let source: NSWindow
-        let existing: Set<ObjectIdentifier>
-        private var observer: NSObjectProtocol?
-        private var done = false
+        weak var source: NSWindow?
 
-        init(source: NSWindow, existing: Set<ObjectIdentifier>) {
+        init(source: NSWindow) {
             self.source = source
-            self.existing = existing
         }
+    }
 
-        func begin(open: () -> Void) {
-            observer = NotificationCenter.default.addObserver(
-                forName: NSWindow.didBecomeKeyNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] note in
-                self?.windowBecameKey(note)
-            }
-            open()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                self?.finish()
-            }
-        }
+    private final class WeakWindow {
+        weak var window: NSWindow?
 
-        private func windowBecameKey(_ note: Notification) {
-            guard !done,
-                  let window = note.object as? NSWindow,
-                  window !== source,
-                  !existing.contains(ObjectIdentifier(window)) else {
-                return
-            }
-            done = true
-            window.tabbingMode = .preferred
-            window.tabbingIdentifier = source.tabbingIdentifier
-            source.addTabbedWindow(window, ordered: .above)
-            finish()
-        }
-
-        private func finish() {
-            if let observer {
-                NotificationCenter.default.removeObserver(observer)
-                self.observer = nil
-            }
-            WindowTabber.clear(self)
+        init(_ window: NSWindow) {
+            self.window = window
         }
     }
 }

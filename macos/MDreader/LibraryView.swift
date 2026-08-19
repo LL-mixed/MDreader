@@ -81,7 +81,7 @@ struct LibraryView: View {
     @ViewBuilder
     private func contextMenuItems(for doc: DocInfo) -> some View {
         Button {
-            WindowTabber.openDocAsTab(id: doc.id, using: openWindow)
+            WindowTabber.openDocAsTab(id: doc.id, source: model.documentWindow, using: openWindow)
         } label: {
             Text("在新 tab 中打开")
         }
