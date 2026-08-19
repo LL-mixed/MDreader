@@ -218,6 +218,28 @@ final class ReaderModel: ObservableObject {
 
     // MARK: - Source change tracking
 
+    /// Synchronously re-reads the current source for an explicit WebView reload.
+    /// This is intentionally independent of the file watcher: DispatchSource can
+    /// coalesce or miss an editor's replacement event, but a user-requested reload
+    /// must always consult the source file as the authority.
+    @discardableResult
+    func reloadCurrentSource() -> Bool {
+        guard let url = currentSourceURL,
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
+            return false
+        }
+
+        if let id = currentDocID {
+            repository?.refreshFromSource(id: id)
+        }
+        guard text != markdown else { return false }
+
+        markdown = text
+        resetOutline()
+        refreshDocs()
+        return true
+    }
+
     /// Arms a watcher on `currentSourceURL` (if any). Called from the open paths.
     private func rebuildWatcherIfNeeded() {
         teardownWatcher()

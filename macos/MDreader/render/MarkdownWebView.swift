@@ -26,6 +26,7 @@ struct MarkdownWebView: NSViewRepresentable {
     var onDropText: ((String, String) -> Void)? = nil
     var onOutline: (([OutlineItem]) -> Void)? = nil
     var onActiveHeading: ((Int) -> Void)? = nil
+    var onRendererReload: (() -> String)? = nil
     var onCommandScroll: ((CGFloat) -> Void)? = nil
     var onNavigatedAway: ((Bool) -> Void)? = nil
 
@@ -54,6 +55,7 @@ struct MarkdownWebView: NSViewRepresentable {
         context.coordinator.onDropText = onDropText
         context.coordinator.onOutline = onOutline
         context.coordinator.onActiveHeading = onActiveHeading
+        context.coordinator.onRendererReload = onRendererReload
         context.coordinator.baseDir = baseDir
         context.coordinator.onNavigatedAway = onNavigatedAway
 
@@ -71,6 +73,7 @@ struct MarkdownWebView: NSViewRepresentable {
         coord.onDropText = onDropText
         coord.onOutline = onOutline
         coord.onActiveHeading = onActiveHeading
+        coord.onRendererReload = onRendererReload
         coord.onNavigatedAway = onNavigatedAway
         webView.onCommandScroll = onCommandScroll
 
@@ -231,6 +234,7 @@ struct MarkdownWebView: NSViewRepresentable {
         var onDropText: ((String, String) -> Void)?
         var onOutline: (([OutlineItem]) -> Void)?
         var onActiveHeading: ((Int) -> Void)?
+        var onRendererReload: (() -> String)?
         var onNavigatedAway: ((Bool) -> Void)?
 
         init(markdown: String, isDark: Bool) {
@@ -255,6 +259,9 @@ struct MarkdownWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard Self.isRendererURL(webView.url) else { return }
+            if hasRendered, let latestMarkdown = onRendererReload?() {
+                markdown = latestMarkdown
+            }
             hasRendered = true
             renderCurrentDocument(in: webView)
         }

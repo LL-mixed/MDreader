@@ -220,6 +220,31 @@ final class ReaderModelTests: XCTestCase {
         XCTAssertEqual(model.currentDocID, repo.all().first?.id)
     }
 
+    func testManualReloadReplacesASCIIWithLocalSVGReference() throws {
+        let (repo, session) = try makeRepo()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let markdownURL = dir.appendingPathComponent("diagram.md")
+        let svgURL = dir.appendingPathComponent("diagram.svg")
+        let asciiMarkdown = "# Diagram\n\n```\n+---+\n| A |\n+---+\n```"
+        let svgMarkdown = "# Diagram\n\n![Diagram](diagram.svg)"
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"20\" height=\"20\"/></svg>"
+        try asciiMarkdown.write(to: markdownURL, atomically: true, encoding: .utf8)
+        try svg.write(to: svgURL, atomically: true, encoding: .utf8)
+
+        let model = makeModel(repository: repo, session: session)
+        model.open(markdownURL)
+        try svgMarkdown.write(to: markdownURL, atomically: true, encoding: .utf8)
+
+        XCTAssertTrue(model.reloadCurrentSource())
+        XCTAssertEqual(model.markdown, svgMarkdown)
+        XCTAssertEqual(repo.loadContent(id: try XCTUnwrap(model.currentDocID)), svgMarkdown)
+        XCTAssertTrue(
+            MarkdownWebView.resolveImages(model.markdown, baseDir: dir).contains(svg)
+        )
+    }
+
     // The full "external edit → auto reload" path is exercised by
     // SourceFileWatcherTests (watcher fires on real disk changes) combined with
     // testRefreshDocReloadsFromSource (which runs the same refreshFromSource +

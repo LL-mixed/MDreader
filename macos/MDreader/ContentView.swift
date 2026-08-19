@@ -32,6 +32,10 @@ struct ContentView: View {
                     onDropText: { model.openText($0, named: $1) },
                     onOutline: { model.outline = $0 },
                     onActiveHeading: { model.activeHeadingIndex = $0 },
+                    onRendererReload: {
+                        model.reloadCurrentSource()
+                        return model.markdown
+                    },
                     onCommandScroll: { delta in
                         if delta > 0 { model.zoomIn() } else { model.zoomOut() }
                     },
