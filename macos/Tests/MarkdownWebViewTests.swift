@@ -57,7 +57,7 @@ final class MarkdownWebViewTests: XCTestCase {
     }
 
     func testRendererReloadReinjectsLatestMarkdownEveryTime() throws {
-        let rendererURL = URL(fileURLWithPath: "/tmp/shared/render/index.html")
+        let rendererURL = MarkdownWebView.Coordinator.rendererURL
         let webView = RecordingWebView(reportedURL: rendererURL)
         let coordinator = MarkdownWebView.Coordinator(markdown: "# Current", isDark: false)
 
@@ -73,6 +73,137 @@ final class MarkdownWebViewTests: XCTestCase {
         XCTAssertEqual(webView.evaluatedScripts.count, 2)
     }
 
+    func testLocalLinkScriptInterceptsRawLocalHrefOnlyOnRendererPage() {
+        let script = MarkdownWebView.localLinkScript()
+
+        XCTAssertTrue(script.contains("pathname.endsWith('/render/index.html')"))
+        XCTAssertTrue(script.contains("anchor.getAttribute('href')"))
+        XCTAssertTrue(script.contains("href.charAt(0) === '#'"))
+        XCTAssertTrue(script.contains("!/^file:/i.test(href)"))
+        XCTAssertTrue(script.contains("e.preventDefault()"))
+        XCTAssertTrue(script.contains("mdreaderLocalLink.postMessage(href)"))
+    }
+
+    func testResolvesLocalLinksAgainstMarkdownDirectory() {
+        let baseDir = URL(fileURLWithPath: "/example/guide/docs", isDirectory: true)
+
+        XCTAssertEqual(
+            MarkdownWebView.resolveLocalLink(
+                "chapter.md",
+                baseDir: baseDir
+            )?.path,
+            "/example/guide/docs/chapter.md"
+        )
+        XCTAssertEqual(
+            MarkdownWebView.resolveLocalLink(
+                "../examples/src/hello.c",
+                baseDir: baseDir
+            )?.path,
+            "/example/guide/examples/src/hello.c"
+        )
+        XCTAssertEqual(
+            MarkdownWebView.resolveLocalLink("file%20with%20spaces.md", baseDir: baseDir)?.path,
+            "/example/guide/docs/file with spaces.md"
+        )
+        XCTAssertEqual(
+            MarkdownWebView.resolveLocalLink(
+                "overview.md#2-%E6%9E%B6%E6%9E%84%E5%9B%BE",
+                baseDir: baseDir
+            )?.absoluteString,
+            "file:///example/guide/docs/overview.md"
+        )
+    }
+
+    func testRemoteAndFragmentLinksRemainWebViewNavigation() {
+        let baseDir = URL(fileURLWithPath: "/tmp", isDirectory: true)
+
+        XCTAssertNil(MarkdownWebView.resolveLocalLink("#details", baseDir: baseDir))
+        XCTAssertNil(MarkdownWebView.resolveLocalLink("https://example.com/doc", baseDir: baseDir))
+        XCTAssertNil(MarkdownWebView.resolveLocalLink("mailto:reader@example.com", baseDir: baseDir))
+        XCTAssertNil(MarkdownWebView.resolveLocalLink("//example.com/doc", baseDir: baseDir))
+    }
+
+    func testOnlyBundledRendererIsTrustedIncludingAfterFragmentNavigation() throws {
+        let renderer = MarkdownWebView.Coordinator.rendererURL
+        let fragment = try XCTUnwrap(URL(string: "#chapter", relativeTo: renderer)?.absoluteURL)
+        XCTAssertTrue(MarkdownWebView.Coordinator.isRendererURL(renderer))
+        XCTAssertTrue(MarkdownWebView.Coordinator.isRendererURL(fragment))
+        for url in [
+            nil, URL(string: "https://example.test/shared/render/index.html"),
+            URL(fileURLWithPath: "/example/shared/render/index.html"),
+            URL(string: renderer.absoluteString + "?other"),
+            URL(string: "file://example.test" + renderer.path)
+        ] {
+            XCTAssertFalse(MarkdownWebView.Coordinator.isRendererURL(url))
+        }
+    }
+
+    func testLocalLinkRequiresMatchingWebViewAndCurrentRendererMainFrame() {
+        let renderer = MarkdownWebView.Coordinator.rendererURL
+        let view = RecordingWebView(reportedURL: renderer)
+        let other = RecordingWebView(reportedURL: renderer)
+        let external = RecordingWebView(reportedURL: URL(string: "https://example.test/")!)
+        let coordinator = MarkdownWebView.Coordinator(markdown: "# Current", isDark: false)
+        coordinator.baseDir = URL(fileURLWithPath: "/example/guide/docs", isDirectory: true)
+        var opened: [String] = []
+        coordinator.onOpenLocalURL = { opened.append($0.path) }
+        coordinator.webView = view
+        coordinator.handleLocalLink("chapter.md", from: view, frameURL: renderer, isMainFrame: false)
+        coordinator.handleLocalLink("chapter.md", from: view, frameURL: external.url, isMainFrame: true)
+        coordinator.handleLocalLink("chapter.md", from: view, frameURL: nil, isMainFrame: true)
+        coordinator.handleLocalLink("chapter.md", from: other, frameURL: renderer, isMainFrame: true)
+        coordinator.webView = external
+        coordinator.handleLocalLink("chapter.md", from: external, frameURL: renderer, isMainFrame: true)
+        XCTAssertTrue(opened.isEmpty)
+
+        coordinator.webView = view
+        coordinator.handleLocalLink("chapter.md", from: view, frameURL: renderer, isMainFrame: true)
+        XCTAssertEqual(opened, ["/example/guide/docs/chapter.md"])
+    }
+
+    func testLocalLinkBridgeIsIsolatedFromPageScriptsAndSyntheticClicks() async throws {
+        let coordinator = MarkdownWebView.Coordinator(
+            markdown: "# Guide\n\n[Next](chapter.md)", isDark: false
+        )
+        coordinator.baseDir = URL(fileURLWithPath: "/example/docs", isDirectory: true)
+        let configuration = WKWebViewConfiguration()
+        let controller = configuration.userContentController
+        controller.add(coordinator, name: "mdreaderNative")
+        controller.addUserScript(WKUserScript(
+            source: MarkdownWebView.Coordinator.bridgeBootstrapScript(),
+            injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
+        coordinator.installLocalLinkHandler(in: controller)
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        coordinator.webView = view
+        view.navigationDelegate = coordinator
+        let rendered = expectation(description: "Rendered document with a local link")
+        coordinator.onOutline = { if $0.first?.text == "Guide" { rendered.fulfill() } }
+        MarkdownWebView.Coordinator.loadRenderer(in: view)
+        await fulfillment(of: [rendered], timeout: 10)
+
+        let forwarded = expectation(description: "Isolated handler receives the link")
+        var opened: [String] = []
+        coordinator.onOpenLocalURL = { url in
+            opened.append(url.path)
+            if url.lastPathComponent == "allowed.md" { forwarded.fulfill() }
+        }
+        let hidden = try await view.callAsyncJavaScript("""
+            history.replaceState(null, '', '#guide');
+            document.querySelector('#content a').click();
+            window.webkit.messageHandlers.mdreaderNative.postMessage({
+              event: 'openLocalLink', href: 'ignored.md'
+            });
+            return !window.webkit.messageHandlers.mdreaderLocalLink;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(hidden as? Bool, true)
+        _ = try await view.callAsyncJavaScript("""
+            window.webkit.messageHandlers.mdreaderLocalLink.postMessage('allowed.md');
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        await fulfillment(of: [forwarded], timeout: 5)
+        XCTAssertEqual(opened, ["/example/docs/allowed.md"])
+    }
+
     func testRendererReloadRefreshesSourceBeforeResolvingNewSVGReference() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -83,7 +214,7 @@ final class MarkdownWebViewTests: XCTestCase {
             atomically: true,
             encoding: .utf8
         )
-        let rendererURL = URL(fileURLWithPath: "/tmp/shared/render/index.html")
+        let rendererURL = MarkdownWebView.Coordinator.rendererURL
         let webView = RecordingWebView(reportedURL: rendererURL)
         let coordinator = MarkdownWebView.Coordinator(markdown: "```\nASCII\n```", isDark: false)
         coordinator.baseDir = dir
@@ -122,7 +253,7 @@ final class MarkdownWebViewTests: XCTestCase {
         let oldSVG = "<svg data-version=\"old\"></svg>"
         let newSVG = "<svg data-version=\"new\"></svg>"
         try oldSVG.write(to: svgURL, atomically: true, encoding: .utf8)
-        let rendererURL = URL(fileURLWithPath: "/tmp/shared/render/index.html")
+        let rendererURL = MarkdownWebView.Coordinator.rendererURL
         let webView = RecordingWebView(reportedURL: rendererURL)
         let markdown = "![Diagram](diagram.svg)"
         let coordinator = MarkdownWebView.Coordinator(markdown: markdown, isDark: false)
@@ -264,7 +395,7 @@ final class MarkdownWebViewTests: XCTestCase {
                 .write(to: dir.appendingPathComponent(name))
             lines.append("![Image \(index)](\(name))")
         }
-        let rendererURL = URL(fileURLWithPath: "/tmp/shared/render/index.html")
+        let rendererURL = MarkdownWebView.Coordinator.rendererURL
         let webView = RecordingWebView(reportedURL: rendererURL)
         let coordinator = MarkdownWebView.Coordinator(
             markdown: lines.joined(separator: "\n"),

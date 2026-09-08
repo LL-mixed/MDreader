@@ -170,6 +170,10 @@ Windows 端本地 macOS/Linux 无法 build（WinUI 3/WebView2 仅 Windows），�
 
 **macOS 本地图片解析**：Markdown 图片语法与原始 HTML `<img src>` 使用同一套资源解析规则；相对路径以源 `.md` 所在目录为基准。可读取的本地图片必须改写为仅当前 WebView 可访问的随机 token URL，由 `WKURLSchemeHandler` 从内存白名单返回图片数据；禁止把大图片 Base64 内联进 Markdown payload，也禁止通过扩大 `WKWebView.loadFileURL` 的读取范围访问源目录或文件系统根目录。重复引用同一图片时复用 token 和内存数据；重新载入时必须重建白名单以读取最新资源。无法读取的资源保留原始引用，供渲染层展示缺失状态。
 
+**macOS 本地链接导航**：Markdown 链接和原始 HTML `<a href>` 的相对本地路径必须以当前源 `.md` 所在目录为基准，禁止按 App Bundle 内的 `shared/render` 目录解析。链接到 Markdown 文档时，先缓存目标文档，再通过已登记的文档窗口在新原生 tab 中打开，以保留当前文档及阅读位置；链接到其他现存本地文件时交给 macOS 默认应用。页内 `#fragment` 保持 WebView 原生跳转，`http(s)` 保持现有的 WebView 导航和“返回文档”行为。路径不存在、Markdown 无法读取或系统没有可用打开者时，界面必须明确反馈原因和目标路径，禁止静默失败。
+
+本地文件打开请求必须来自隔离脚本环境中的真实用户点击。原生侧必须核对发送消息的 WebView、主框架、发起页和当前页，只有两处 URL 均指向应用内置的 `shared/render/index.html` 时才允许打开；允许页内锚点，拒绝外部页面、同名本地文件、子框架和页面脚本直接发送的请求。
+
 **macOS 文件导出语义（Save As / PDF）**：应用保持只读；“另存为…”通过系统 `NSSavePanel` 将 `ReaderModel.markdown` 的 UTF-8 原文导出为 `.md` 副本，不改变当前文档的 `currentSourceURL`、缓存 UUID 或文件监听关系，默认文件名由当前标题生成，快捷键为 `⇧⌘S`。Markdown 另存为使用保存型图标；“导出 PDF”必须使用文档/PDF 语义图标，禁止复用会被理解为保存源文件的 `square.and.arrow.down`。PDF 导出必须在生成前从最终 DOM 采集 `h1…h6` 的标题、层级和纵坐标，生成后用 PDFKit 写入可跳转的 `PDFOutline`；书签层级以最近的较低级标题为父级，跳级标题不得丢失，空标题不生成书签。
 
 ### Linux 里程碑（Rust + GTK4 + WebKitGTK6，复用 shared/render）

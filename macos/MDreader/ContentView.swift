@@ -2,6 +2,12 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+private struct ContentErrorAlert: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+}
+
 struct ContentView: View {
     let initialDocID: UUID?
     @Environment(\.mdRepository) private var repository
@@ -14,7 +20,7 @@ struct ContentView: View {
     @StateObject private var model = ReaderModel()
     @State private var restoreTabIDs: [UUID] = []
     @State private var didRestoreTabs = false
-    @State private var saveAsErrorMessage: String?
+    @State private var errorAlert: ContentErrorAlert?
 
     var body: some View {
         NavigationSplitView {
@@ -39,7 +45,8 @@ struct ContentView: View {
                     onCommandScroll: { delta in
                         if delta > 0 { model.zoomIn() } else { model.zoomOut() }
                     },
-                    onNavigatedAway: { model.navigatedAway = $0 }
+                    onNavigatedAway: { model.navigatedAway = $0 },
+                    onOpenLocalURL: { openLocalURL($0) }
                 )
 
                 if model.navigatedAway {
@@ -132,16 +139,12 @@ struct ContentView: View {
             model.reapplyThemeIfUnpinned()
         }
         .onOpenURL { url in model.open(url) }
-        .alert(
-            "无法保存 Markdown",
-            isPresented: Binding(
-                get: { saveAsErrorMessage != nil },
-                set: { if !$0 { saveAsErrorMessage = nil } }
+        .alert(item: $errorAlert) { error in
+            Alert(
+                title: Text(error.title),
+                message: Text(error.message),
+                dismissButton: .cancel(Text("好"))
             )
-        ) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(saveAsErrorMessage ?? "未知错误")
         }
     }
 
@@ -160,7 +163,10 @@ struct ContentView: View {
             do {
                 try model.saveCurrentMarkdown(to: url)
             } catch {
-                saveAsErrorMessage = error.localizedDescription
+                errorAlert = ContentErrorAlert(
+                    title: "无法保存 Markdown",
+                    message: error.localizedDescription
+                )
             }
         }
 
@@ -168,6 +174,41 @@ struct ContentView: View {
             panel.beginSheetModal(for: window, completionHandler: completion)
         } else {
             completion(panel.runModal())
+        }
+    }
+
+    private func openLocalURL(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            errorAlert = ContentErrorAlert(
+                title: "无法打开链接",
+                message: "找不到文件：\n\(url.path)"
+            )
+            return
+        }
+
+        if ReaderModel.isMarkdownURL(url) {
+            do {
+                let id = try model.cacheLinkedMarkdown(at: url)
+                WindowTabber.openDocAsTab(
+                    id: id,
+                    source: model.documentWindow,
+                    using: openWindow
+                )
+            } catch {
+                errorAlert = ContentErrorAlert(
+                    title: "无法打开 Markdown",
+                    message: "\(url.path)\n\n\(error.localizedDescription)"
+                )
+            }
+            return
+        }
+
+        guard NSWorkspace.shared.open(url) else {
+            errorAlert = ContentErrorAlert(
+                title: "无法打开链接",
+                message: "macOS 没有可用于打开此文件的应用：\n\(url.path)"
+            )
+            return
         }
     }
 

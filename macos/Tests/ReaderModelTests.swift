@@ -24,6 +24,36 @@ final class ReaderModelTests: XCTestCase {
         XCTAssertEqual(model.title, "note")
     }
 
+    func testCachingLinkedMarkdownPreservesCurrentDocument() throws {
+        let (repo, session) = try makeRepo()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let currentURL = dir.appendingPathComponent("current.md")
+        let linkedURL = dir.appendingPathComponent("linked.markdown")
+        try "# Current".write(to: currentURL, atomically: true, encoding: .utf8)
+        try "# Linked".write(to: linkedURL, atomically: true, encoding: .utf8)
+        let model = makeModel(repository: repo, session: session)
+        model.open(currentURL)
+        let currentID = try XCTUnwrap(model.currentDocID)
+
+        let linkedID = try model.cacheLinkedMarkdown(at: linkedURL)
+
+        XCTAssertNotEqual(linkedID, currentID)
+        XCTAssertEqual(model.currentDocID, currentID)
+        XCTAssertEqual(model.currentSourceURL, currentURL)
+        XCTAssertEqual(model.markdown, "# Current")
+        XCTAssertEqual(repo.loadContent(id: linkedID), "# Linked")
+        XCTAssertEqual(repo.all().first(where: { $0.id == linkedID })?.sourceURI, linkedURL.path)
+    }
+
+    func testMarkdownLinkExtensionsMatchOpenTextSupport() {
+        for ext in ["md", "markdown", "mdown", "mkd", "mkdown", "MD"] {
+            XCTAssertTrue(ReaderModel.isMarkdownURL(URL(fileURLWithPath: "/tmp/doc.\(ext)")))
+        }
+        XCTAssertFalse(ReaderModel.isMarkdownURL(URL(fileURLWithPath: "/tmp/doc.txt")))
+    }
+
     func testZoomInCapsAtMax() {
         let model = ReaderModel()
         model.zoom = 2.9

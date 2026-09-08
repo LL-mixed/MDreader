@@ -29,6 +29,7 @@ struct MarkdownWebView: NSViewRepresentable {
     var onRendererReload: (() -> String)? = nil
     var onCommandScroll: ((CGFloat) -> Void)? = nil
     var onNavigatedAway: ((Bool) -> Void)? = nil
+    var onOpenLocalURL: ((URL) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(markdown: markdown, isDark: isDark)
@@ -52,6 +53,7 @@ struct MarkdownWebView: NSViewRepresentable {
             injectionTime: .atDocumentEnd,
             forMainFrameOnly: true
         ))
+        context.coordinator.installLocalLinkHandler(in: ucc)
         let webView = ZoomWebView(frame: .zero, configuration: config)
         webView.onCommandScroll = onCommandScroll
         webView.navigationDelegate = context.coordinator
@@ -62,10 +64,9 @@ struct MarkdownWebView: NSViewRepresentable {
         context.coordinator.onRendererReload = onRendererReload
         context.coordinator.baseDir = baseDir
         context.coordinator.onNavigatedAway = onNavigatedAway
+        context.coordinator.onOpenLocalURL = onOpenLocalURL
 
-        let renderDir = Bundle.main.resourceURL!.appendingPathComponent("shared/render")
-        let indexURL = renderDir.appendingPathComponent("index.html")
-        webView.loadFileURL(indexURL, allowingReadAccessTo: renderDir)
+        Coordinator.loadRenderer(in: webView)
         return webView
     }
 
@@ -79,6 +80,7 @@ struct MarkdownWebView: NSViewRepresentable {
         coord.onActiveHeading = onActiveHeading
         coord.onRendererReload = onRendererReload
         coord.onNavigatedAway = onNavigatedAway
+        coord.onOpenLocalURL = onOpenLocalURL
         webView.onCommandScroll = onCommandScroll
 
         if webView.pageZoom != zoom {
@@ -97,8 +99,7 @@ struct MarkdownWebView: NSViewRepresentable {
 
         if returnRequest != coord.lastReturnRequest {
             coord.lastReturnRequest = returnRequest
-            let renderDir = Bundle.main.resourceURL!.appendingPathComponent("shared/render")
-            webView.loadFileURL(renderDir.appendingPathComponent("index.html"), allowingReadAccessTo: renderDir)
+            Coordinator.loadRenderer(in: webView)
         }
 
         guard coord.hasRendered, Coordinator.isRendererURL(webView.url) else { return }
@@ -170,6 +171,40 @@ struct MarkdownWebView: NSViewRepresentable {
           });
         })();
         """
+    }
+
+    static func localLinkScript() -> String {
+        """
+        (function(){
+          document.addEventListener('click', function(e){
+            if (window.location.protocol !== 'file:' ||
+                !window.location.pathname.endsWith('/render/index.html')) return;
+            var target = e.target;
+            var anchor = target && target.closest ? target.closest('a[href]') : null;
+            if (!anchor) return;
+            var href = (anchor.getAttribute('href') || '').trim();
+            if (!href || href.charAt(0) === '#' || href.indexOf('//') === 0) return;
+            if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^file:/i.test(href)) return;
+            e.preventDefault();
+            if (!e.isTrusted) return;
+            window.webkit.messageHandlers.mdreaderLocalLink.postMessage(href);
+          });
+        })();
+        """
+    }
+
+    static func resolveLocalLink(_ href: String, baseDir: URL?) -> URL? {
+        let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("#"),
+              !trimmed.hasPrefix("//") else { return nil }
+
+        if let scheme = URL(string: trimmed)?.scheme?.lowercased(), scheme != "file" {
+            return nil
+        }
+        guard let resolved = URL(string: trimmed, relativeTo: baseDir)?.absoluteURL,
+              resolved.isFileURL else { return nil }
+        return resolved.standardizedFileURL
     }
 
     static func prepareImages(_ markdown: String, baseDir: URL) -> LocalImagePreparation {
@@ -369,6 +404,7 @@ struct MarkdownWebView: NSViewRepresentable {
         var onActiveHeading: ((Int) -> Void)?
         var onRendererReload: (() -> String)?
         var onNavigatedAway: ((Bool) -> Void)?
+        var onOpenLocalURL: ((URL) -> Void)?
         let imageSchemeHandler = LocalImageSchemeHandler()
 
         init(markdown: String, isDark: Bool) {
@@ -378,11 +414,28 @@ struct MarkdownWebView: NSViewRepresentable {
             self.lastDark = isDark
         }
 
+        func installLocalLinkHandler(in controller: WKUserContentController) {
+            // Page scripts must not have a callable native file opener.
+            controller.add(self, contentWorld: .defaultClient, name: "mdreaderLocalLink")
+            controller.addUserScript(WKUserScript(
+                source: MarkdownWebView.localLinkScript(),
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+            ))
+        }
+
+        func handleLocalLink(_ href: String, from sender: WKWebView?, frameURL: URL?, isMainFrame: Bool) {
+            // The sender may have navigated since the originating frame posted the message.
+            guard let webView, sender === webView, isMainFrame,
+                  Self.isRendererURL(frameURL), Self.isRendererURL(webView.url),
+                  let url = MarkdownWebView.resolveLocalLink(href, baseDir: baseDir) else { return }
+            onOpenLocalURL?(url)
+        }
+
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if let u = navigationAction.request.url {
-                if u.isFileURL && u.path.contains("render/index.html") {
+                if Self.isRendererURL(u) {
                     onNavigatedAway?(false)
                 } else if u.scheme == "http" || u.scheme == "https" {
                     onNavigatedAway?(true)
@@ -416,9 +469,18 @@ struct MarkdownWebView: NSViewRepresentable {
             """
         }
 
+        static let rendererURL = Bundle.main.resourceURL!
+            .appendingPathComponent("shared/render/index.html").absoluteURL
+
+        static func loadRenderer(in webView: WKWebView) {
+            webView.loadFileURL(rendererURL, allowingReadAccessTo: rendererURL.deletingLastPathComponent())
+        }
+
         static func isRendererURL(_ url: URL?) -> Bool {
-            guard let url, url.isFileURL, url.lastPathComponent == "index.html" else { return false }
-            return url.deletingLastPathComponent().lastPathComponent == "render"
+            guard let url, url.isFileURL,
+                  var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return false }
+            components.fragment = nil
+            return components.url == rendererURL
         }
 
         func renderCurrentDocument(in webView: WKWebView) {
@@ -447,6 +509,12 @@ struct MarkdownWebView: NSViewRepresentable {
         }
 
         func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "mdreaderLocalLink" {
+                guard message.world == .defaultClient, let href = message.body as? String else { return }
+                handleLocalLink(href, from: message.webView, frameURL: message.frameInfo.request.url,
+                                isMainFrame: message.frameInfo.isMainFrame)
+                return
+            }
             guard let body = message.body as? [String: Any],
                   let event = body["event"] as? String else { return }
             switch event {

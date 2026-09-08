@@ -1,7 +1,19 @@
 import Foundation
 import AppKit
 
+enum ReaderModelError: LocalizedError {
+    case repositoryUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .repositoryUnavailable:
+            return "文档库尚未初始化，请稍后重试"
+        }
+    }
+}
+
 final class ReaderModel: ObservableObject {
+    static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdown"]
     static let sampleMarkdown: String = {
         guard let url = Bundle.main.url(forResource: "sample", withExtension: "md", subdirectory: "shared"),
               let text = try? String(contentsOf: url, encoding: .utf8) else {
@@ -91,9 +103,21 @@ final class ReaderModel: ObservableObject {
 
     func openText(_ text: String, named: String, sourceURI: String? = nil) {
         let ext = (named as NSString).pathExtension.lowercased()
-        let allowed: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdown"]
-        guard allowed.contains(ext) else { return }
+        guard Self.markdownExtensions.contains(ext) else { return }
         applyText(text, named: named, sourceURI: sourceURI, sourceURL: nil)
+    }
+
+    static func isMarkdownURL(_ url: URL) -> Bool {
+        markdownExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    func cacheLinkedMarkdown(at url: URL) throws -> UUID {
+        let text = try String(contentsOf: url, encoding: .utf8)
+        guard let repository else { throw ReaderModelError.repositoryUnavailable }
+        let title = url.deletingPathExtension().lastPathComponent
+        let id = repository.cache(title: title, markdown: text, sourceURI: url.path)
+        refreshDocs()
+        return id
     }
 
     private func applyText(_ text: String, named: String, sourceURI: String?, sourceURL: URL?) {
