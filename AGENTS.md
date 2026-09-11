@@ -185,6 +185,8 @@ macOS 大纲失效判断统一放在 Markdown 正文变化处；重复打开、�
 
 本地文件打开请求必须来自隔离脚本环境中的真实用户点击。原生侧必须核对发送消息的 WebView、主框架、发起页和当前页，只有两处 URL 均指向应用内置的 `shared/render/index.html` 时才允许打开；允许页内锚点，拒绝外部页面、同名本地文件、子框架和页面脚本直接发送的请求。
 
+**macOS 库源路径**：库列表项必须在标题下展示源文件的标准化绝对路径，窄侧栏使用中间截断并通过 tooltip 提供完整路径；无 `sourceURI` 的记录显示“仅缓存副本”。右键菜单必须提供“复制路径”和“在 Finder 中显示”：复制路径在源文件已删除时仍复制记录的绝对路径；Finder 定位要求源文件仍存在，失败时显示原因和目标路径；无源路径时两项均禁用。App 可执行文件必须提供对应的 `--copy-path PATH` 和 `--open-location PATH` 命令行入口。
+
 **macOS 文件导出语义（Save As / PDF）**：应用保持只读；“另存为…”通过系统 `NSSavePanel` 将 `ReaderModel.markdown` 的 UTF-8 原文导出为 `.md` 副本，不改变当前文档的 `currentSourceURL`、缓存 UUID 或文件监听关系，默认文件名由当前标题生成，快捷键为 `⇧⌘S`。Markdown 另存为使用保存型图标；“导出 PDF”必须使用文档/PDF 语义图标，禁止复用会被理解为保存源文件的 `square.and.arrow.down`。PDF 导出必须在生成前从最终 DOM 采集 `h1…h6` 的标题、层级和纵坐标，生成后用 PDFKit 写入可跳转的 `PDFOutline`；书签层级以最近的较低级标题为父级，跳级标题不得丢失，空标题不生成书签。
 
 ### Linux 里程碑（Rust + GTK4 + WebKitGTK6，复用 shared/render）

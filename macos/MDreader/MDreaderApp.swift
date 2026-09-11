@@ -20,6 +20,11 @@ struct MDreaderApp: App {
             try? FileHandle.standardError.write(contentsOf: Data("\(error.localizedDescription)\n".utf8))
             Darwin.exit(2)
         }
+        if let command = LibraryPathCommand.parse(
+            arguments: Array(CommandLine.arguments.dropFirst())
+        ) {
+            Darwin.exit(command.run())
+        }
 
         let container: ModelContainer
         do {

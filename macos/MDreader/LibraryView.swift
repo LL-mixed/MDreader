@@ -3,6 +3,7 @@ import SwiftUI
 struct LibraryView: View {
     @EnvironmentObject private var model: ReaderModel
     @Environment(\.openWindow) private var openWindow
+    @State private var pathActionError: LibrarySourcePathError?
 
     private var grouped: [(DayBucket, [DocInfo])] {
         let now = Date()
@@ -20,6 +21,13 @@ struct LibraryView: View {
             } else {
                 docList
             }
+        }
+        .alert(item: $pathActionError) { error in
+            Alert(
+                title: Text("无法完成路径操作"),
+                message: Text(error.localizedDescription),
+                dismissButton: .cancel(Text("好"))
+            )
         }
     }
 
@@ -85,6 +93,20 @@ struct LibraryView: View {
         } label: {
             Text("在新 tab 中打开")
         }
+        Divider()
+        Button {
+            copyPath(for: doc)
+        } label: {
+            Label("复制路径", systemImage: "doc.on.doc")
+        }
+        .disabled(!hasSourcePath(doc))
+        Button {
+            openLocation(for: doc)
+        } label: {
+            Label("在 Finder 中显示", systemImage: "folder")
+        }
+        .disabled(!hasSourcePath(doc))
+        Divider()
         Button {
             model.refreshDoc(doc)
         } label: {
@@ -106,6 +128,22 @@ struct LibraryView: View {
         }
     }
 
+    private func hasSourcePath(_ doc: DocInfo) -> Bool {
+        LibraryPathActions.sourceURL(for: doc.sourceURI) != nil
+    }
+
+    private func copyPath(for doc: DocInfo) {
+        if case .failure(let error) = LibraryPathActions.copyPath(for: doc.sourceURI) {
+            pathActionError = error
+        }
+    }
+
+    private func openLocation(for doc: DocInfo) {
+        if case .failure(let error) = LibraryPathActions.openLocation(for: doc.sourceURI) {
+            pathActionError = error
+        }
+    }
+
     private func canRefresh(_ doc: DocInfo) -> Bool {
         guard let path = doc.sourceURI else { return false }
         return FileManager.default.fileExists(atPath: path)
@@ -115,6 +153,10 @@ struct LibraryView: View {
 struct DocRow: View {
     let doc: DocInfo
     let isSelected: Bool
+
+    private var sourcePath: String? {
+        LibraryPathActions.displayPath(for: doc.sourceURI)
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -127,6 +169,12 @@ struct DocRow: View {
                 Text(doc.title)
                     .lineLimit(1)
                     .font(.body)
+                Text(sourcePath ?? "仅缓存副本")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .help(sourcePath ?? "此记录没有源文件路径")
                 Text(DateBuckets.format(doc.openedAt))
                     .font(.caption)
                     .foregroundStyle(.secondary)
