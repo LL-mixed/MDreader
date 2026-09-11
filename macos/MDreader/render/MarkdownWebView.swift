@@ -23,6 +23,7 @@ struct MarkdownWebView: NSViewRepresentable {
     var scrollRequest: OutlineNavigationRequest? = nil
     var exportRequest: Int = 0
     var returnRequest: Int = 0
+    var search: DocumentSearch? = nil
     var onDropText: ((String, String) -> Void)? = nil
     var onOutline: (([OutlineItem]) -> Void)? = nil
     var onActiveHeading: ((Int) -> Void)? = nil
@@ -54,10 +55,16 @@ struct MarkdownWebView: NSViewRepresentable {
             forMainFrameOnly: true
         ))
         context.coordinator.installLocalLinkHandler(in: ucc)
+        ucc.addUserScript(WKUserScript(
+            source: Self.findScript(),
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        ))
         let webView = ZoomWebView(frame: .zero, configuration: config)
         webView.onCommandScroll = onCommandScroll
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
+        context.coordinator.search = search
         context.coordinator.onDropText = onDropText
         context.coordinator.onOutline = onOutline
         context.coordinator.onActiveHeading = onActiveHeading
@@ -81,6 +88,7 @@ struct MarkdownWebView: NSViewRepresentable {
         coord.onRendererReload = onRendererReload
         coord.onNavigatedAway = onNavigatedAway
         coord.onOpenLocalURL = onOpenLocalURL
+        coord.search = search
         webView.onCommandScroll = onCommandScroll
 
         if webView.pageZoom != zoom {
@@ -88,6 +96,7 @@ struct MarkdownWebView: NSViewRepresentable {
         }
 
         coord.handleScrollRequest(scrollRequest, in: webView)
+        coord.handleSearch(in: webView)
 
         if exportRequest != coord.lastExportRequest {
             coord.lastExportRequest = exportRequest
@@ -108,6 +117,7 @@ struct MarkdownWebView: NSViewRepresentable {
             DispatchQueue.main.async {
                 webView.createPDF { result in
                     DispatchQueue.main.async {
+                        webView.evaluateJavaScript("window.MDreaderFind && window.MDreaderFind.suspend(false)")
                         guard case .success(let data) = result else { return }
                         let outlinedData = PDFOutlineWriter.addingOutline(
                             to: data,
@@ -127,6 +137,7 @@ struct MarkdownWebView: NSViewRepresentable {
     static func pdfOutlineSnapshotScript() -> String {
         """
         (function(){
+          if (window.MDreaderFind) window.MDreaderFind.suspend(true);
           var root = document.documentElement;
           var body = document.body;
           var height = Math.max(
@@ -147,6 +158,12 @@ struct MarkdownWebView: NSViewRepresentable {
           return JSON.stringify({documentHeight: height, headings: headings});
         })();
         """
+    }
+
+    static func findScript() -> String {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("shared/render/find.js"),
+              let script = try? String(contentsOf: url, encoding: .utf8) else { return "" }
+        return script
     }
 
     static func dropScript() -> String {
@@ -395,6 +412,8 @@ struct MarkdownWebView: NSViewRepresentable {
         var lastScrollRequestID: UInt64? = nil
         var lastExportRequest: Int = 0
         var lastReturnRequest: Int = 0
+        weak var search: DocumentSearch?
+        var lastSearchRequestID: UUID?
         var onDropText: ((String, String) -> Void)?
         var onOutline: (([OutlineItem]) -> Void)?
         var onActiveHeading: ((Int) -> Void)?
@@ -438,6 +457,35 @@ struct MarkdownWebView: NSViewRepresentable {
             onOpenLocalURL?(url)
         }
 
+        func handleSearch(in webView: WKWebView, force: Bool = false) {
+            guard hasRendered, Self.isRendererURL(webView.url), let search else { return }
+            let request = search.request
+            guard force || request.id != lastSearchRequestID else { return }
+            lastSearchRequestID = request.id
+            let arguments: [String: Any] = [
+                "query": request.query, "id": request.id.uuidString,
+                "direction": force ? 0 : request.direction
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: arguments),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            let script = """
+            (function(){
+              if (!window.MDreaderFind) throw new Error('Search unavailable');
+              var request = \(json);
+              return window.MDreaderFind.search(request.query, request.id, request.direction);
+            })();
+            """
+            webView.evaluateJavaScript(script) { [weak search] value, error in
+                DispatchQueue.main.async {
+                    if error != nil { search?.fail(id: request.id); return }
+                    guard let result = value as? [String: Any],
+                          let count = result["count"] as? Int,
+                          let current = result["current"] as? Int else { return }
+                    search?.receive(id: request.id.uuidString, count: count, current: current)
+                }
+            }
+        }
+
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -458,6 +506,7 @@ struct MarkdownWebView: NSViewRepresentable {
             }
             hasRendered = true
             renderCurrentDocument(in: webView)
+            handleSearch(in: webView, force: true)
         }
 
         static func bridgeBootstrapScript() -> String {
@@ -548,6 +597,13 @@ struct MarkdownWebView: NSViewRepresentable {
             case "onActiveHeading":
                 if let index = body["index"] as? Int {
                     onActiveHeading?(index)
+                }
+            case "onFindResult":
+                if Self.isRendererURL(message.webView?.url),
+                   let id = body["id"] as? String,
+                   let count = body["count"] as? Int,
+                   let current = body["current"] as? Int {
+                    search?.receive(id: id, count: count, current: current)
                 }
             default:
                 break

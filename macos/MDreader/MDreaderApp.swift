@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import Darwin
 
 @main
 struct MDreaderApp: App {
@@ -8,8 +9,18 @@ struct MDreaderApp: App {
     let zoomStore: ZoomStore
     let themeStore: ThemeStore
     let sessionStore: SessionStore
+    let initialSearch: DocumentSearchLaunch
 
     init() {
+        do {
+            initialSearch = DocumentSearchLaunch(try DocumentSearchCommand.parse(
+                arguments: Array(CommandLine.arguments.dropFirst())
+            ))
+        } catch {
+            try? FileHandle.standardError.write(contentsOf: Data("\(error.localizedDescription)\n".utf8))
+            Darwin.exit(2)
+        }
+
         let container: ModelContainer
         do {
             container = try DocRepository.makePersistentContainer()
@@ -26,7 +37,7 @@ struct MDreaderApp: App {
 
     var body: some Scene {
         WindowGroup(for: UUID.self) { $docID in
-            ContentView(initialDocID: docID)
+            ContentView(initialDocID: docID, initialSearch: initialSearch)
                 .environmentObject(settingsStore)
                 .environment(\.mdRepository, repository)
                 .environment(\.mdZoomStore, zoomStore)
@@ -35,6 +46,7 @@ struct MDreaderApp: App {
         }
         .defaultSize(width: 1000, height: 640)
         .commands {
+            DocumentSearchCommands()
             CommandGroup(replacing: .appInfo) {
                 Button("关于 MDreader") {
                     AboutWindow.show()

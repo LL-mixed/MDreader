@@ -173,6 +173,8 @@ macOS 大纲失效判断统一放在 Markdown 正文变化处；重复打开、�
 
 **缩放（Zoom）**：工具栏 −/百分比/+/重置 + 快捷键 ⌘+/⌘−/⌘0；WKWebView `pageZoom` 缩放正文，outline 字体同步缩放（30%–300%）。
 
+**macOS 正文查找（Find）**：每个文档 tab 独立保存页内查找状态；工具栏和 `⌘F` 打开并聚焦搜索栏，输入后对渲染后的可见正文执行不区分大小写的字面匹配，显示当前项/总数并高亮；回车、`⌘G` 查找下一处，`⇧回车`、`⇧⌘G` 查找上一处，首尾循环，Esc 关闭并清除高亮。匹配支持跨行内格式的文字，禁止改写正文 DOM 或源 Markdown。重新渲染后自动更新结果；导航到外部页面时停用正文查找。CLI `MDreader --find KEYWORD PATH` 打开指定 Markdown 并显示预填关键词的搜索栏，参数和文件读取错误必须明确反馈。
+
 **窗口标签与会话（Window Tabs / Session）**：原生 tab 仍由多个 SwiftUI `WindowGroup(for: UUID.self)` 文档窗口组成，但禁止遍历或修改 `NSApp.windows`。每个 `ContentView` 必须通过 `DocumentWindowProbe` 登记其确切 `NSWindow`，`WindowTabber` 只接受已登记且带标题栏的非 `NSPanel` 文档窗口，并按文档 UUID 配对后调用 `addTabbedWindow`；Tooltip、Settings、About 等临时窗口不得进入标签协调器。`SessionStore` 按窗口记录全部打开文档和当前文档，关闭 tab 时移除、应用退出时保留，并兼容旧版仅含 `lastDocID` 的 `session.json`；启动时过滤已删除文档并恢复其余 tabs。
 
 **WebView 重载语义（Reload）**：Swift `ReaderModel` / `MarkdownWebView.Coordinator` 是当前文档 payload 的唯一权威来源。document-start bridge 只能安装无内容的静态 API，不得嵌入创建 WebView 时的 Markdown 快照；每次 `shared/render/index.html` 导航完成都必须重新注入当前 payload 并渲染，以覆盖 WKWebView 右键 Reload、Reload From Origin（丢弃缓存/中间态）和从外部链接返回文档。首次加载后的 renderer reload 必须先通过 `ReaderModel` 同步重读源 Markdown，不能依赖文件监听一定送达；即使 Markdown 正文未变，也必须重新解析本地图片/SVG 依赖。http(s) 等外部页面禁止注入本地文档内容。

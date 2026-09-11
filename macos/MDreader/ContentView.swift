@@ -10,6 +10,7 @@ private struct ContentErrorAlert: Identifiable {
 
 struct ContentView: View {
     let initialDocID: UUID?
+    var initialSearch: DocumentSearchLaunch? = nil
     @Environment(\.mdRepository) private var repository
     @Environment(\.mdZoomStore) private var zoomStore
     @Environment(\.mdThemeStore) private var themeStore
@@ -18,9 +19,12 @@ struct ContentView: View {
     @EnvironmentObject private var settingsStore: SettingsStore
     @Environment(\.colorScheme) private var systemColorScheme
     @StateObject private var model = ReaderModel()
+    @StateObject private var search = DocumentSearch()
     @State private var restoreTabIDs: [UUID] = []
     @State private var didRestoreTabs = false
     @State private var errorAlert: ContentErrorAlert?
+    @State private var didInitialize = false
+    @State private var ownsSearchLaunch = false
 
     var body: some View {
         NavigationSplitView {
@@ -35,6 +39,7 @@ struct ContentView: View {
                     scrollRequest: model.scrollRequest,
                     exportRequest: model.exportRequest,
                     returnRequest: model.returnRequest,
+                    search: search,
                     onDropText: { model.openText($0, named: $1) },
                     onOutline: { model.outline = $0 },
                     onActiveHeading: { model.activeHeadingIndex = $0 },
@@ -59,9 +64,19 @@ struct ContentView: View {
                 .padding(10)
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if search.isPresented && !model.navigatedAway {
+                    DocumentSearchBar(search: search)
+                }
+            }
             .navigationTitle(model.title)
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
+                    Button { search.show() } label: {
+                        Label("在文档中查找", systemImage: "magnifyingglass")
+                    }
+                    .help("在文档中查找（⌘F）")
+                    .disabled(model.navigatedAway)
                     Button { model.zoomOut() } label: { Image(systemName: "minus") }
                         .keyboardShortcut("-", modifiers: .command)
                         .disabled(model.zoom <= 0.3)
@@ -102,6 +117,7 @@ struct ContentView: View {
         // sync with the body — pinned docs recolor the whole window, not just the WebView.
         .preferredColorScheme(model.isDark ? .dark : .light)
         .environmentObject(model)
+        .focusedSceneValue(\.documentSearch, model.navigatedAway ? nil : search)
         .background {
             DocumentWindowProbe { window in
                 model.documentWindow = window
@@ -112,9 +128,12 @@ struct ContentView: View {
                     onActivate: { sessionStore?.selectWindow(model.windowSessionID) }
                 )
                 restoreTabsIfReady()
+                if ownsSearchLaunch { initialSearch?.attach(to: window) }
             }
         }
         .onAppear {
+            guard !didInitialize else { return }
+            didInitialize = true
             model.repository = repository
             model.zoomStore = zoomStore
             model.themeStore = themeStore
@@ -122,15 +141,27 @@ struct ContentView: View {
             model.settings = settingsStore
             model.systemDark = (systemColorScheme == .dark)
             model.refreshDocs()
-            if let id = initialDocID, let doc = model.docs.first(where: { $0.id == id }) {
+            if let initialSearch = initialSearch?.claim() {
+                ownsSearchLaunch = true
+                if let window = model.documentWindow { self.initialSearch?.attach(to: window) }
+                // The explicit CLI document takes precedence over our saved-session plan.
+                _ = sessionStore?.claimRestorePlan(validDocumentIDs: Set(model.docs.map(\.id)))
+                model.open(initialSearch.fileURL)
+                search.query = initialSearch.keyword
+                search.show()
+            } else if let id = initialDocID, let doc = model.docs.first(where: { $0.id == id }) {
                 model.openCached(doc)
             } else if initialDocID == nil {
                 restoreSession()
             }
         }
         .onChange(of: model.currentDocID) { _, documentID in
+            search.refresh()
             guard let window = model.documentWindow else { return }
             WindowTabber.updateDocumentID(documentID, for: window)
+        }
+        .onChange(of: model.navigatedAway) { _, away in
+            if away { search.close() }
         }
         .onChange(of: systemColorScheme) { _, newScheme in
             model.setSystemDark(newScheme == .dark)
