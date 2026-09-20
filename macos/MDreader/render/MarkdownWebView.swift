@@ -36,6 +36,10 @@ struct MarkdownWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> ZoomWebView {
         let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(
+            context.coordinator.imageSchemeHandler,
+            forURLScheme: LocalImageSchemeHandler.scheme
+        )
         let ucc = config.userContentController
         ucc.add(context.coordinator, name: "mdreaderNative")
         ucc.addUserScript(WKUserScript(
@@ -168,56 +172,185 @@ struct MarkdownWebView: NSViewRepresentable {
         """
     }
 
-    static func resolveImages(_ markdown: String, baseDir: URL) -> String {
-        let pattern = #"(!\[[^\]]*\]\()([^)]+)(\))"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return markdown }
-        let ns = markdown as NSString
-        let matches = regex.matches(in: markdown, range: NSRange(location: 0, length: ns.length))
-        var result = ""
-        var pos = 0
-        for m in matches {
-            guard m.numberOfRanges >= 4 else { continue }
-            result += ns.substring(with: NSRange(location: pos, length: m.range.location - pos))
-            let g1 = ns.substring(with: m.range(at: 1))
-            let original = ns.substring(with: m.range(at: 2))
-            let g3 = ns.substring(with: m.range(at: 3))
-            var src = original
-            if let spaceIdx = src.firstIndex(of: " ") {
-                src = String(src[..<spaceIdx])
+    static func prepareImages(_ markdown: String, baseDir: URL) -> LocalImagePreparation {
+        let markdownPattern = #"(!\[[^\]]*\]\()([^)]+)(\))"#
+        let htmlPattern = #"<img\b[^>]*?\ssrc\s*=\s*(?:(\"|')(.*?)\1|([^\s\"'=<>`]+))[^>]*>"#
+        var resolved = markdown
+        var assets: [String: LocalImageAsset] = [:]
+        var tokensByURL: [URL: String] = [:]
+
+        if let regex = try? NSRegularExpression(pattern: markdownPattern) {
+            resolved = replacingLocalImageSources(
+                in: resolved,
+                regex: regex,
+                sourceRange: { match, text in
+                    let destinationRange = match.range(at: 2)
+                    guard destinationRange.location != NSNotFound else { return nil }
+                    let destination = (text as NSString).substring(with: destinationRange)
+                    guard let pathRange = markdownImagePathRange(in: destination) else { return nil }
+                    return NSRange(
+                        location: destinationRange.location + pathRange.location,
+                        length: pathRange.length
+                    )
+                },
+                baseDir: baseDir,
+                assets: &assets,
+                tokensByURL: &tokensByURL
+            )
+        }
+
+        if let regex = try? NSRegularExpression(
+            pattern: htmlPattern,
+            options: [.caseInsensitive]
+        ) {
+            resolved = replacingLocalImageSources(
+                in: resolved,
+                regex: regex,
+                sourceRange: { match, _ in
+                    let quotedRange = match.range(at: 2)
+                    if quotedRange.location != NSNotFound { return quotedRange }
+                    let unquotedRange = match.range(at: 3)
+                    return unquotedRange.location == NSNotFound ? nil : unquotedRange
+                },
+                baseDir: baseDir,
+                assets: &assets,
+                tokensByURL: &tokensByURL
+            )
+        }
+
+        return LocalImagePreparation(markdown: resolved, assets: assets)
+    }
+
+    private static func replacingLocalImageSources(
+        in markdown: String,
+        regex: NSRegularExpression,
+        sourceRange: (NSTextCheckingResult, String) -> NSRange?,
+        baseDir: URL,
+        assets: inout [String: LocalImageAsset],
+        tokensByURL: inout [URL: String]
+    ) -> String {
+        let mutable = NSMutableString(string: markdown)
+        let fullRange = NSRange(location: 0, length: mutable.length)
+        let fencedRanges = fencedCodeRanges(in: markdown)
+        let matches = regex.matches(in: markdown, range: fullRange)
+
+        for match in matches.reversed() {
+            if fencedRanges.contains(where: {
+                NSIntersectionRange($0, match.range).length > 0
+            }) {
+                continue
             }
-            if src.hasPrefix("http://") || src.hasPrefix("https://") || src.hasPrefix("/") || src.hasPrefix("file:") || src.hasPrefix("#") {
-                result += g1 + original + g3
+            guard let range = sourceRange(match, markdown) else { continue }
+            let source = (markdown as NSString).substring(with: range)
+            guard let (url, asset) = localImageAsset(for: source, baseDir: baseDir) else { continue }
+            let token: String
+            if let existing = tokensByURL[url] {
+                token = existing
             } else {
-                let absURL = baseDir.appendingPathComponent(src).standardizedFileURL
-                let ext = (src as NSString).pathExtension.lowercased()
-                if ext == "svg" {
-                    if let svgText = try? String(contentsOf: absURL, encoding: .utf8) {
-                        result += "\n\n" + svgText + "\n\n"
-                    } else {
-                        result += g1 + original + g3
-                    }
+                token = UUID().uuidString.lowercased()
+                tokensByURL[url] = token
+                assets[token] = asset
+            }
+            mutable.replaceCharacters(
+                in: range,
+                with: "\(LocalImageSchemeHandler.scheme)://asset/\(token)"
+            )
+        }
+        return mutable as String
+    }
+
+    private static func markdownImagePathRange(in destination: String) -> NSRange? {
+        let text = destination as NSString
+        let whitespace = CharacterSet.whitespacesAndNewlines as NSCharacterSet
+        var start = 0
+        while start < text.length && whitespace.characterIsMember(text.character(at: start)) {
+            start += 1
+        }
+        guard start < text.length else { return nil }
+
+        if text.character(at: start) == 60 {
+            var end = start + 1
+            while end < text.length && text.character(at: end) != 62 {
+                end += 1
+            }
+            guard end < text.length, end > start + 1 else { return nil }
+            return NSRange(location: start + 1, length: end - start - 1)
+        }
+
+        var end = start
+        while end < text.length && !whitespace.characterIsMember(text.character(at: end)) {
+            end += 1
+        }
+        return end > start ? NSRange(location: start, length: end - start) : nil
+    }
+
+    private static func localImageAsset(
+        for source: String,
+        baseDir: URL
+    ) -> (URL, LocalImageAsset)? {
+        let lowercased = source.lowercased()
+        guard !lowercased.hasPrefix("http://"),
+              !lowercased.hasPrefix("https://"),
+              !lowercased.hasPrefix("data:"),
+              !lowercased.hasPrefix("file:"),
+              !source.hasPrefix("/"),
+              !source.hasPrefix("#") else { return nil }
+
+        let path = source
+            .split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0]
+            .split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0]
+        guard !path.isEmpty else { return nil }
+        let decodedPath = String(path).removingPercentEncoding ?? String(path)
+        let fileURL = baseDir.appendingPathComponent(decodedPath).standardizedFileURL
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        let mime = UTType(filenameExtension: fileURL.pathExtension)?.preferredMIMEType
+            ?? "application/octet-stream"
+        return (fileURL, LocalImageAsset(data: data, mimeType: mime))
+    }
+
+    private static func fencedCodeRanges(in markdown: String) -> [NSRange] {
+        let text = markdown as NSString
+        var ranges: [NSRange] = []
+        var cursor = 0
+        var openFence: (start: Int, marker: String)?
+
+        while cursor < text.length {
+            let lineRange = text.lineRange(for: NSRange(location: cursor, length: 0))
+            var contentLength = lineRange.length
+            while contentLength > 0 {
+                let character = text.character(at: lineRange.location + contentLength - 1)
+                if character == 10 || character == 13 {
+                    contentLength -= 1
                 } else {
-                    let mime: String
-                    switch ext {
-                    case "png": mime = "image/png"
-                    case "jpg", "jpeg": mime = "image/jpeg"
-                    case "gif": mime = "image/gif"
-                    case "webp": mime = "image/webp"
-                    default: mime = "application/octet-stream"
-                    }
-                    if let data = try? Data(contentsOf: absURL) {
-                        result += "\(g1)data:\(mime);base64,\(data.base64EncodedString())\(g3)"
-                    } else {
-                        result += g1 + original + g3
-                    }
+                    break
                 }
             }
-            pos = m.range.location + m.range.length
+            let line = text.substring(
+                with: NSRange(location: lineRange.location, length: contentLength)
+            )
+            if let match = Fence.match(trimTrailingWhitespace(line)) {
+                if let open = openFence,
+                   match.tag.isEmpty,
+                   match.marker.first == open.marker.first,
+                   match.marker.count >= open.marker.count {
+                    ranges.append(
+                        NSRange(
+                            location: open.start,
+                            length: NSMaxRange(lineRange) - open.start
+                        )
+                    )
+                    openFence = nil
+                } else if openFence == nil {
+                    openFence = (lineRange.location, match.marker)
+                }
+            }
+            cursor = NSMaxRange(lineRange)
         }
-        if pos < ns.length {
-            result += ns.substring(from: pos)
+
+        if let open = openFence {
+            ranges.append(NSRange(location: open.start, length: text.length - open.start))
         }
-        return result
+        return ranges
     }
 
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
@@ -236,6 +369,7 @@ struct MarkdownWebView: NSViewRepresentable {
         var onActiveHeading: ((Int) -> Void)?
         var onRendererReload: (() -> String)?
         var onNavigatedAway: ((Bool) -> Void)?
+        let imageSchemeHandler = LocalImageSchemeHandler()
 
         init(markdown: String, isDark: Bool) {
             self.markdown = markdown
@@ -290,13 +424,16 @@ struct MarkdownWebView: NSViewRepresentable {
         func renderCurrentDocument(in webView: WKWebView) {
             lastMarkdown = markdown
             lastDark = isDark
-            let js = "window.__mdrPayload = \(payloadJSON()); if (window.MDreader) { window.MDreader.render(); }"
+            let prepared = baseDir.map {
+                MarkdownWebView.prepareImages(markdown, baseDir: $0)
+            } ?? LocalImagePreparation(markdown: markdown, assets: [:])
+            imageSchemeHandler.replaceAssets(prepared.assets)
+            let js = "window.__mdrPayload = \(payloadJSON(markdown: prepared.markdown)); if (window.MDreader) { window.MDreader.render(); }"
             webView.evaluateJavaScript(js)
         }
 
-        func payloadJSON() -> String {
-            let resolved = baseDir.map { MarkdownWebView.resolveImages(markdown, baseDir: $0) } ?? markdown
-            let guarded = SvgGuard.protect(MermaidFenceNormalizer.normalize(resolved))
+        func payloadJSON(markdown: String) -> String {
+            let guarded = SvgGuard.protect(MermaidFenceNormalizer.normalize(markdown))
             let payload: [String: Any] = [
                 "md": guarded.markdown,
                 "dark": isDark,

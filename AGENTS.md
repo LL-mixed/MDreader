@@ -168,6 +168,8 @@ Windows 端本地 macOS/Linux 无法 build（WinUI 3/WebView2 仅 Windows），�
 
 **WebView 重载语义（Reload）**：Swift `ReaderModel` / `MarkdownWebView.Coordinator` 是当前文档 payload 的唯一权威来源。document-start bridge 只能安装无内容的静态 API，不得嵌入创建 WebView 时的 Markdown 快照；每次 `shared/render/index.html` 导航完成都必须重新注入当前 payload 并渲染，以覆盖 WKWebView 右键 Reload、Reload From Origin（丢弃缓存/中间态）和从外部链接返回文档。首次加载后的 renderer reload 必须先通过 `ReaderModel` 同步重读源 Markdown，不能依赖文件监听一定送达；即使 Markdown 正文未变，也必须重新解析本地图片/SVG 依赖。http(s) 等外部页面禁止注入本地文档内容。
 
+**macOS 本地图片解析**：Markdown 图片语法与原始 HTML `<img src>` 使用同一套资源解析规则；相对路径以源 `.md` 所在目录为基准。可读取的本地图片必须改写为仅当前 WebView 可访问的随机 token URL，由 `WKURLSchemeHandler` 从内存白名单返回图片数据；禁止把大图片 Base64 内联进 Markdown payload，也禁止通过扩大 `WKWebView.loadFileURL` 的读取范围访问源目录或文件系统根目录。重复引用同一图片时复用 token 和内存数据；重新载入时必须重建白名单以读取最新资源。无法读取的资源保留原始引用，供渲染层展示缺失状态。
+
 **macOS 文件导出语义（Save As / PDF）**：应用保持只读；“另存为…”通过系统 `NSSavePanel` 将 `ReaderModel.markdown` 的 UTF-8 原文导出为 `.md` 副本，不改变当前文档的 `currentSourceURL`、缓存 UUID 或文件监听关系，默认文件名由当前标题生成，快捷键为 `⇧⌘S`。Markdown 另存为使用保存型图标；“导出 PDF”必须使用文档/PDF 语义图标，禁止复用会被理解为保存源文件的 `square.and.arrow.down`。PDF 导出必须在生成前从最终 DOM 采集 `h1…h6` 的标题、层级和纵坐标，生成后用 PDFKit 写入可跳转的 `PDFOutline`；书签层级以最近的较低级标题为父级，跳级标题不得丢失，空标题不生成书签。
 
 ### Linux 里程碑（Rust + GTK4 + WebKitGTK6，复用 shared/render）
@@ -193,6 +195,7 @@ Windows 端本地 macOS/Linux 无法 build（WinUI 3/WebView2 仅 Windows），�
 
 ## 编码约定
 
+- 测试夹具使用临时目录或虚构的通用示例路径，禁止带入开发机目录、其他项目名、文件名及相关业务描述。
 - 不使用 shell 脚本改动代码；单次少量修改。
 - 行末不留空字符；源码统一 Unix（LF）换行，**禁止 DOS**。
 - 不为让代码跑起来而注释掉报错，找根因。

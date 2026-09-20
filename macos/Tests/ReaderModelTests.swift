@@ -240,9 +240,10 @@ final class ReaderModelTests: XCTestCase {
         XCTAssertTrue(model.reloadCurrentSource())
         XCTAssertEqual(model.markdown, svgMarkdown)
         XCTAssertEqual(repo.loadContent(id: try XCTUnwrap(model.currentDocID)), svgMarkdown)
-        XCTAssertTrue(
-            MarkdownWebView.resolveImages(model.markdown, baseDir: dir).contains(svg)
-        )
+        let prepared = MarkdownWebView.prepareImages(model.markdown, baseDir: dir)
+        XCTAssertEqual(prepared.assets.count, 1)
+        XCTAssertEqual(prepared.assets.first?.value.data, Data(svg.utf8))
+        XCTAssertTrue(prepared.markdown.contains("\(LocalImageSchemeHandler.scheme)://asset/"))
     }
 
     // The full "external edit → auto reload" path is exercised by
