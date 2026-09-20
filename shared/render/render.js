@@ -27,6 +27,7 @@
     // in sync.
     indexHeadings(root);
     setupActiveObserver();
+    restoreCurrentFragment();
   }
 
   // Parses [src] with marked and restores SVGs that Kotlin's SvgGuard lifted
@@ -47,8 +48,15 @@
     return html;
   }
 
-  window.MDreader = { render: render, scrollToHeading: scrollToHeading };
+  window.MDreader = {
+    render: render,
+    scrollToHeading: scrollToHeading,
+    navigateToFragment: navigateToFragment,
+    slugifyHeading: slugifyHeading,
+    indexHeadings: indexHeadings
+  };
   document.addEventListener('DOMContentLoaded', render);
+  document.addEventListener('click', handleDocumentFragmentClick);
 
   // Walks text nodes under [node] and renders $...$ (inline) and $$...$$ (display) math.
   function renderMath(node) {
@@ -168,16 +176,43 @@
   var HEADING_SELECTOR =
     '#content h1, #content h2, #content h3, #content h4, #content h5, #content h6';
 
-  // Assigns sequential ids to every heading in document order and reports the
-  // [{index, level, text}] list back to Kotlin. Runs after marked/Math/Mermaid
-  // setup; Mermaid replaces pre>code with a div and never emits headings, so
-  // the heading set is stable here.
+  // GitHub-style heading ids make Markdown table-of-contents links useful even
+  // though marked intentionally emits headings without ids. Existing ids from
+  // raw HTML are authoritative; generated ids avoid every id already present
+  // in the document and append -1, -2, ... for duplicate headings.
+  var HEADING_PUNCTUATION =
+    /[\u2000-\u206f\u2e00-\u2e7f\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\\'!"#$%&()*+,./:;<=>?@[\]^`{|}~]/g;
+
+  function slugifyHeading(text) {
+    var slug = String(text || '')
+      .trim()
+      .toLowerCase()
+      .replace(HEADING_PUNCTUATION, '')
+      .replace(/\s+/g, '-');
+    return slug || 'section';
+  }
+
+  // Assigns stable ids to headings in document order and reports the
+  // [{index, level, text}] list back to the native shell. Runs after
+  // marked/Math/Mermaid setup; Mermaid replaces pre>code with a div and never
+  // emits headings, so the heading set is stable here.
   function indexHeadings(root) {
     var nodes = root.querySelectorAll('h1, h2, h3, h4, h5, h6');
+    var usedIds = Object.create(null);
+    root.querySelectorAll('[id]').forEach(function (el) {
+      if (el.id) usedIds[el.id] = true;
+    });
     var outline = [];
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
-      el.id = 'mdr-h-' + i;
+      if (!el.id) {
+        var base = slugifyHeading(el.textContent);
+        var candidate = base;
+        var duplicate = 1;
+        while (usedIds[candidate]) candidate = base + '-' + duplicate++;
+        el.id = candidate;
+        usedIds[candidate] = true;
+      }
       outline.push({
         index: i,
         level: parseInt(el.tagName.substring(1), 10),
@@ -191,11 +226,54 @@
   }
 
   function scrollToHeading(index) {
-    var el = document.getElementById('mdr-h-' + index);
+    var nodes = document.querySelectorAll(HEADING_SELECTOR);
+    var el = nodes[index];
     if (!el) return;
+    scrollElementIntoView(el);
+    pickActiveHeading();
+  }
+
+  function scrollElementIntoView(el) {
     try { el.scrollIntoView({ behavior: 'auto', block: 'start' }); }
     catch (e) { el.scrollIntoView(); }
+  }
+
+  function navigateToFragment(fragment) {
+    var raw = String(fragment || '').replace(/^#/, '');
+    if (!raw) {
+      window.scrollTo(0, 0);
+      pickActiveHeading();
+      return true;
+    }
+
+    var decoded = raw;
+    try { decoded = decodeURIComponent(raw); } catch (e) { /* use raw fragment */ }
+    var target = document.getElementById(decoded) || document.getElementById(raw);
+    if (!target && document.getElementsByName) {
+      var named = document.getElementsByName(decoded);
+      target = named && named[0];
+    }
+    if (!target) return false;
+    scrollElementIntoView(target);
     pickActiveHeading();
+    return true;
+  }
+
+  function handleDocumentFragmentClick(event) {
+    var target = event.target;
+    var anchor = target && target.closest ? target.closest('a[href]') : null;
+    if (!anchor) return;
+    var href = (anchor.getAttribute('href') || '').trim();
+    if (href.charAt(0) !== '#') return;
+    event.preventDefault();
+    try { window.history.replaceState(null, '', href); } catch (e) { /* ignore */ }
+    navigateToFragment(href.substring(1));
+  }
+
+  function restoreCurrentFragment() {
+    var hash = window.location && window.location.hash;
+    if (!hash) return;
+    navigateToFragment(hash.substring(1));
   }
 
   // Scroll-spy: highlights the heading of the section currently in view.

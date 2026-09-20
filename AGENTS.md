@@ -120,6 +120,11 @@ xcodebuild -project MDreader.xcodeproj -scheme MDreader -configuration Debug -de
 xcodebuild -project MDreader.xcodeproj -scheme MDreader -destination 'platform=macOS' test
 ```
 
+**共享渲染器**（在仓库根目录）：
+```
+node --test shared/render/render.test.js
+```
+
 **Linux**（在 `linux/` 下，需 `libgtk-4-dev` + `libwebkitgtk-6.0-dev`，Rust ≥ 1.74）：
 ```
 cargo build --release          # 出二进制 mdreader
@@ -163,6 +168,8 @@ Windows 端本地 macOS/Linux 无法 build（WinUI 3/WebView2 仅 Windows），�
 **大纲（Outline）**：sidebar 顶部「库/大纲」切换；大纲数据来自 render.js 的 DOM 标题（`indexHeadings`/`onActiveHeading`/`scrollToHeading`，与 Android 共享零改动），点击跳转 + 滚动高亮当前标题（对应 Android `OutlineDrawer`）。macOS 大纲行必须使用具备 press action 的原生 `Button` 语义；每次点击都是独立导航事件，重复点击同一标题以及切换文档后点击相同 index 都必须再次执行，禁止仅按标题 index 去重。
 
 macOS 大纲失效判断统一放在 Markdown 正文变化处；重复打开、重新载入或从源刷新未变正文时，保留已有大纲和当前章节高亮，禁止清空后依赖一次不会发生的重绘。正文变化时清空旧大纲和待处理导航，由新渲染结果填充；正文与主题都相同但源目录变化时，也必须重新渲染以重建本地资源解析。
+
+**文档内链接（In-document Links）**：`shared/render/render.js` 必须为没有显式 `id` 的 Markdown 标题生成稳定、去重的 GitHub 风格 slug，并保留原始 HTML 标题的显式 `id`。正文中的 `#fragment` 链接必须在当前文档内滚动到对应标题或 `<a name>` 锚点；重复点击同一链接、百分号编码的 Unicode fragment 和重复标题都必须工作。侧栏大纲按标题 DOM 顺序滚动，禁止通过覆盖标题 `id` 维护自身索引。共享行为通过 `node --test shared/render/render.test.js` 验证。
 
 **缩放（Zoom）**：工具栏 −/百分比/+/重置 + 快捷键 ⌘+/⌘−/⌘0；WKWebView `pageZoom` 缩放正文，outline 字体同步缩放（30%–300%）。
 
