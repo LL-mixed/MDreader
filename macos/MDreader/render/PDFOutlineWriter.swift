@@ -24,6 +24,12 @@ enum PDFOutlineWriter {
               addOutline(to: document, snapshot: snapshot) > 0 else {
             return data
         }
+        // PDFKit can omit outline-only changes when serializing an imported PDF.
+        // Reinsert the same page to force a rewrite without changing its contents.
+        if let firstPage = document.page(at: 0) {
+            document.removePage(at: 0)
+            document.insert(firstPage, at: 0)
+        }
         return document.dataRepresentation() ?? data
     }
 
