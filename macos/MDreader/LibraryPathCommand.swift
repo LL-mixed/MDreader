@@ -16,6 +16,7 @@ enum LibraryPathCommand: Equatable {
     static let usage = """
     Usage:
       MDreader --find KEYWORD PATH
+      MDreader --stats PATH [--viewport WIDTHxHEIGHT] [--zoom FACTOR]
       MDreader --copy-path PATH
       MDreader --open-location PATH
     """

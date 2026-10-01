@@ -40,6 +40,7 @@ struct ContentView: View {
                     exportRequest: model.exportRequest,
                     returnRequest: model.returnRequest,
                     search: search,
+                    statistics: model.statistics,
                     onDropText: { model.openText($0, named: $1) },
                     onOutline: { model.outline = $0 },
                     onActiveHeading: { model.activeHeadingIndex = $0 },
@@ -71,6 +72,11 @@ struct ContentView: View {
             }
             .navigationTitle(model.title)
             .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    if !model.navigatedAway {
+                        DocumentStatisticsView(statistics: model.statistics)
+                    }
+                }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button { search.show() } label: {
                         Label("在文档中查找", systemImage: "magnifyingglass")

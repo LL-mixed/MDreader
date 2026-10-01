@@ -24,6 +24,7 @@ struct MarkdownWebView: NSViewRepresentable {
     var exportRequest: Int = 0
     var returnRequest: Int = 0
     var search: DocumentSearch? = nil
+    var statistics: DocumentStatistics? = nil
     var onDropText: ((String, String) -> Void)? = nil
     var onOutline: (([OutlineItem]) -> Void)? = nil
     var onActiveHeading: ((Int) -> Void)? = nil
@@ -60,11 +61,17 @@ struct MarkdownWebView: NSViewRepresentable {
             injectionTime: .atDocumentEnd,
             forMainFrameOnly: true
         ))
+        ucc.addUserScript(WKUserScript(
+            source: DocumentStatisticsScript.source,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        ))
         let webView = ZoomWebView(frame: .zero, configuration: config)
         webView.onCommandScroll = onCommandScroll
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
         context.coordinator.search = search
+        context.coordinator.statistics = statistics
         context.coordinator.onDropText = onDropText
         context.coordinator.onOutline = onOutline
         context.coordinator.onActiveHeading = onActiveHeading
@@ -89,10 +96,16 @@ struct MarkdownWebView: NSViewRepresentable {
         coord.onNavigatedAway = onNavigatedAway
         coord.onOpenLocalURL = onOpenLocalURL
         coord.search = search
+        coord.statistics = statistics
         webView.onCommandScroll = onCommandScroll
 
         if webView.pageZoom != zoom {
             webView.pageZoom = zoom
+            if statistics != nil && Coordinator.isRendererURL(webView.url) {
+                webView.evaluateJavaScript(
+                    "window.MDreaderStatistics && window.MDreaderStatistics.refresh()"
+                )
+            }
         }
 
         coord.handleScrollRequest(scrollRequest, in: webView)
@@ -413,6 +426,7 @@ struct MarkdownWebView: NSViewRepresentable {
         var lastExportRequest: Int = 0
         var lastReturnRequest: Int = 0
         weak var search: DocumentSearch?
+        weak var statistics: DocumentStatistics?
         var lastSearchRequestID: UUID?
         var onDropText: ((String, String) -> Void)?
         var onOutline: (([OutlineItem]) -> Void)?
@@ -553,8 +567,16 @@ struct MarkdownWebView: NSViewRepresentable {
                 MarkdownWebView.prepareImages(markdown, baseDir: $0)
             } ?? LocalImagePreparation(markdown: markdown, assets: [:])
             imageSchemeHandler.replaceAssets(prepared.assets)
-            let js = "window.__mdrPayload = \(payloadJSON(markdown: prepared.markdown)); if (window.MDreader) { window.MDreader.render(); }"
+            let measure = statistics.map {
+                " if (window.MDreaderStatistics) { window.MDreaderStatistics.start('\($0.revision.uuidString)'); }"
+            } ?? ""
+            let js = "window.__mdrPayload = \(payloadJSON(markdown: prepared.markdown)); if (window.MDreader) { window.MDreader.render(); }" + measure
             webView.evaluateJavaScript(js)
+        }
+
+        func receiveStatistics(_ report: [String: Any], from url: URL?) {
+            guard Self.isRendererURL(url) else { return }
+            statistics?.receive(report)
         }
 
         func payloadJSON(markdown: String) -> String {
@@ -581,6 +603,10 @@ struct MarkdownWebView: NSViewRepresentable {
             guard let body = message.body as? [String: Any],
                   let event = body["event"] as? String else { return }
             switch event {
+            case "onDocumentStatistics":
+                if message.frameInfo.isMainFrame {
+                    receiveStatistics(body, from: message.webView?.url)
+                }
             case "markRendered":
                 hasRendered = true
             case "dropFile":

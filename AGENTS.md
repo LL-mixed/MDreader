@@ -173,6 +173,10 @@ macOS 大纲失效判断统一放在 Markdown 正文变化处；重复打开、�
 
 **缩放（Zoom）**：工具栏 −/百分比/+/重置 + 快捷键 ⌘+/⌘−/⌘0；WKWebView `pageZoom` 缩放正文，outline 字体同步缩放（30%–300%）。
 
+**macOS 文档统计（Statistics）**：在标题栏右侧、正文查找按钮之前展示当前 Markdown 的字符数、行数、阅读页数和预估阅读时间，每个文档 tab 独立维护。字符数按 Unicode 字素计数，包含 Markdown 语法、空格及换行（CRLF/CR 统一为 LF）；行数包含空行，空文档为 0 行，末尾换行不额外增加一行。阅读页数为最终渲染高度除以当前正文视口高度并向上取整，至少 1 页；缩放、窗口调整、图片和 Mermaid 异步布局变化时自动更新。阅读时间从渲染后的可见正文估算，包含代码和图中文字，排除隐藏文本、Markdown 语法及链接目标；按中日韩字符 500 字/分钟、其他文字 200 词/分钟累计，界面向上取整到分钟并明确标记为估计值。鼠标悬停显示精确数值和计算口径；外部网页停用 Markdown 统计。禁止通过轮询或每次滚动重算全文。CLI `MDreader --stats PATH [--viewport WIDTHxHEIGHT] [--zoom FACTOR]` 使用同一渲染器输出 JSON，默认正文视口为 800×600、缩放为 1，参数、读取和渲染失败必须反馈到 stderr 并返回非零退出码。
+
+统计文字必须与原生工具栏的圆角边缘保留安全内边距；窄窗口使用紧凑数值，文字不得贴边或溢出。
+
 **macOS 正文查找（Find）**：每个文档 tab 独立保存页内查找状态；工具栏和 `⌘F` 打开并聚焦搜索栏，输入后对渲染后的可见正文执行不区分大小写的字面匹配，显示当前项/总数并高亮；回车、`⌘G` 查找下一处，`⇧回车`、`⇧⌘G` 查找上一处，首尾循环，Esc 关闭并清除高亮。匹配支持跨行内格式的文字，禁止改写正文 DOM 或源 Markdown。重新渲染后自动更新结果；导航到外部页面时停用正文查找。CLI `MDreader --find KEYWORD PATH` 打开指定 Markdown 并显示预填关键词的搜索栏，参数和文件读取错误必须明确反馈。
 
 **窗口标签与会话（Window Tabs / Session）**：原生 tab 仍由多个 SwiftUI `WindowGroup(for: UUID.self)` 文档窗口组成，但禁止遍历或修改 `NSApp.windows`。每个 `ContentView` 必须通过 `DocumentWindowProbe` 登记其确切 `NSWindow`，`WindowTabber` 只接受已登记且带标题栏的非 `NSPanel` 文档窗口，并按文档 UUID 配对后调用 `addTabbedWindow`；Tooltip、Settings、About 等临时窗口不得进入标签协调器。`SessionStore` 按窗口记录全部打开文档和当前文档，关闭 tab 时移除、应用退出时保留，并兼容旧版仅含 `lastDocID` 的 `session.json`；启动时过滤已删除文档并恢复其余 tabs。

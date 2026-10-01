@@ -24,9 +24,11 @@ final class ReaderModel: ObservableObject {
 
     @Published var markdown: String = ReaderModel.sampleMarkdown {
         didSet {
+            statistics.updateMarkdown(markdown)
             if oldValue != markdown { resetOutline() }
         }
     }
+    let statistics = DocumentStatistics(markdown: ReaderModel.sampleMarkdown)
     @Published var isDark: Bool = false
     @Published var title: String = "MDreader"
     @Published var docs: [DocInfo] = []

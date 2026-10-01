@@ -13,6 +13,11 @@ struct MDreaderApp: App {
 
     init() {
         do {
+            if let statistics = try DocumentStatisticsCommand.parse(
+                arguments: Array(CommandLine.arguments.dropFirst())
+            ) {
+                statistics.run()
+            }
             initialSearch = DocumentSearchLaunch(try DocumentSearchCommand.parse(
                 arguments: Array(CommandLine.arguments.dropFirst())
             ))

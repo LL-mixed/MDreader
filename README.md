@@ -21,6 +21,7 @@
 - **内容管理**：按日期分组的列表、标题/正文搜索、详情、收藏、删除
 - **大纲**：从 DOM 标题抽取，点击跳转、滚动高亮当前章节
 - **缩放**：30%–300%，按文件持久化
+- **macOS 文档统计**：标题栏显示 Markdown 原文字符数、行数、当前视口阅读页数和可见正文的预估阅读时间；缩放、窗口调整及资源加载后自动更新
 
 ## Android
 
@@ -59,6 +60,20 @@ xcodebuild -project MDreader.xcodeproj -scheme MDreader \
 ```
 
 需要 `brew install xcodegen`，最低 macOS 14。`.md` UTI 在 `Info.plist` 声明，Finder「打开方式」、双击、拖拽均可。
+
+命令行查询文档统计（输出 JSON，使用与阅读窗口相同的渲染器）：
+
+```bash
+/Applications/MDreader.app/Contents/MacOS/MDreader --stats /path/to/report.md
+/Applications/MDreader.app/Contents/MacOS/MDreader --stats /path/to/report.md \
+  --viewport 800x600 --zoom 1.61
+```
+
+字符数按原文 Unicode 字符计算，包含空白及 Markdown 语法，换行统一为 LF。
+行数包含空行，末尾换行不额外增加一行。页数按渲染高度除以正文视口高度
+向上取整，随缩放及窗口大小变化；命令行默认视口为 800×600、缩放为 1。
+阅读时间按可见正文中的中日韩字符 500 字/分钟、其他文字 200 词/分钟估算，
+界面向上取整到分钟。隐藏内容和链接目标不计入阅读时间。
 
 ## Linux
 
