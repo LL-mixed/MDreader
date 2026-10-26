@@ -75,6 +75,106 @@ final class ReaderModelTests: XCTestCase {
         XCTAssertEqual(model.zoom, 1.0)
     }
 
+    func testRepeatedOutlineClickCreatesDistinctNavigationRequests() throws {
+        let model = ReaderModel()
+
+        model.jumpToHeading(9)
+        let first = try XCTUnwrap(model.scrollRequest)
+        model.jumpToHeading(9)
+        let second = try XCTUnwrap(model.scrollRequest)
+
+        XCTAssertEqual(first.headingIndex, 9)
+        XCTAssertEqual(second.headingIndex, 9)
+        XCTAssertNotEqual(first.id, second.id)
+    }
+
+    func testOutlineNavigationIDRemainsUniqueAfterDocumentReset() throws {
+        let model = ReaderModel()
+        model.jumpToHeading(6)
+        let beforeReset = try XCTUnwrap(model.scrollRequest)
+
+        model.loadSample()
+        XCTAssertNil(model.scrollRequest)
+        model.jumpToHeading(6)
+        let afterReset = try XCTUnwrap(model.scrollRequest)
+
+        XCTAssertEqual(afterReset.headingIndex, beforeReset.headingIndex)
+        XCTAssertNotEqual(afterReset.id, beforeReset.id)
+    }
+
+    func testRepeatedTextAndSampleOpenPreserveOutlineAndActiveHeading() {
+        let model = makeModel()
+        let items = [OutlineItem(index: 0, level: 1, text: "Title")]
+        model.openText("# Title", named: "first.md")
+        model.outline = items
+        model.activeHeadingIndex = 0
+        model.jumpToHeading(0)
+
+        model.openText("# Title", named: "copy.md")
+
+        XCTAssertEqual(model.outline, items)
+        XCTAssertEqual(model.activeHeadingIndex, 0)
+        XCTAssertNil(model.scrollRequest)
+        model.loadSample()
+        model.outline = items
+        model.activeHeadingIndex = 0
+        model.loadSample()
+        XCTAssertEqual(model.outline, items)
+        XCTAssertEqual(model.activeHeadingIndex, 0)
+    }
+
+    func testRepeatedFileOpenPreservesOutline() throws {
+        let model = makeModel()
+        let firstURL = try writeSource("first.md", "# Title")
+        let secondURL = try writeSource("copy.md", "# Title")
+        let items = [OutlineItem(index: 0, level: 1, text: "Title")]
+        model.open(firstURL)
+        model.outline = items
+        model.activeHeadingIndex = 0
+
+        model.open(firstURL)
+        XCTAssertEqual(model.outline, items)
+        XCTAssertEqual(model.activeHeadingIndex, 0)
+        model.open(secondURL)
+        XCTAssertEqual(model.currentSourceURL, secondURL)
+        XCTAssertEqual(model.outline, items)
+        XCTAssertEqual(model.activeHeadingIndex, 0)
+    }
+
+    func testCachedReopenAndUnchangedSourceRefreshPreserveOutline() throws {
+        let (repo, session) = try makeRepo()
+        let url = try writeSource("note.md", "# Title")
+        let model = makeModel(repository: repo, session: session)
+        model.open(url)
+        let doc = try XCTUnwrap(model.docs.first)
+        let items = [OutlineItem(index: 0, level: 1, text: "Title")]
+        model.outline = items
+        model.activeHeadingIndex = 0
+
+        model.openCached(doc)
+        XCTAssertEqual(model.outline, items)
+        XCTAssertEqual(model.activeHeadingIndex, 0)
+        model.refreshDoc(doc)
+        XCTAssertEqual(model.outline, items)
+        XCTAssertEqual(model.activeHeadingIndex, 0)
+        XCTAssertFalse(model.reloadCurrentSource())
+        XCTAssertEqual(model.outline, items)
+    }
+
+    func testChangedMarkdownInvalidatesOutlineAndNavigation() {
+        let model = makeModel()
+        model.openText("# Old", named: "note.md")
+        model.outline = [OutlineItem(index: 0, level: 1, text: "Old")]
+        model.activeHeadingIndex = 0
+        model.jumpToHeading(0)
+
+        model.markdown = "# New"
+
+        XCTAssertTrue(model.outline.isEmpty)
+        XCTAssertNil(model.activeHeadingIndex)
+        XCTAssertNil(model.scrollRequest)
+    }
+
     func testMarkdownFilenameSanitizesTitleAndAddsExtension() {
         XCTAssertEqual(ReaderModel.markdownFilename(for: "  报告:第一/版  "), "报告-第一-版.md")
         XCTAssertEqual(ReaderModel.markdownFilename(for: "notes.MD"), "notes.MD")

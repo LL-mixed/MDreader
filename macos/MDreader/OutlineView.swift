@@ -21,9 +21,18 @@ struct OutlineView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(model.outline) { item in
-                        OutlineRow(item: item, isActive: item.index == model.activeHeadingIndex, zoom: model.zoom)
+                        Button {
+                            model.jumpToHeading(item.index)
+                        } label: {
+                            OutlineRow(
+                                item: item,
+                                isActive: item.index == model.activeHeadingIndex,
+                                zoom: model.zoom
+                            )
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
-                            .onTapGesture { model.jumpToHeading(item.index) }
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.vertical, 6)

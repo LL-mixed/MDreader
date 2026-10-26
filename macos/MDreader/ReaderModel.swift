@@ -22,7 +22,11 @@ final class ReaderModel: ObservableObject {
         return text
     }()
 
-    @Published var markdown: String = ReaderModel.sampleMarkdown
+    @Published var markdown: String = ReaderModel.sampleMarkdown {
+        didSet {
+            if oldValue != markdown { resetOutline() }
+        }
+    }
     @Published var isDark: Bool = false
     @Published var title: String = "MDreader"
     @Published var docs: [DocInfo] = []
@@ -30,7 +34,7 @@ final class ReaderModel: ObservableObject {
     @Published var selectedDocID: UUID?
     @Published var outline: [OutlineItem] = []
     @Published var activeHeadingIndex: Int? = nil
-    @Published var scrollRequest: Int? = nil
+    @Published var scrollRequest: OutlineNavigationRequest? = nil
     @Published var zoom: Double = 1.0
     @Published var currentSourceURL: URL? = nil {
         willSet {
@@ -60,6 +64,7 @@ final class ReaderModel: ObservableObject {
 
     /// Per-window source watcher; observes `currentSourceURL` for external edits.
     private var sourceWatcher: SourceFileWatcher?
+    private var nextOutlineNavigationID: UInt64 = 0
 
     /// Builds the watcher for a given path. Overridable so tests can disable live
     /// file watching (the production default arms a real `DispatchSource`).
@@ -81,7 +86,7 @@ final class ReaderModel: ObservableObject {
         currentDocID = nil
         sessionStore?.setDocument(nil, for: windowSessionID)
         currentSourceURL = nil // willSet tears down the watcher
-        resetOutline()
+        scrollRequest = nil
         restoreZoom()
         restoreTheme()
     }
@@ -131,7 +136,7 @@ final class ReaderModel: ObservableObject {
         // the previous watcher; rebuildWatcherIfNeeded() arms the new one.
         currentSourceURL = sourceURL
         refreshDocs()
-        resetOutline()
+        scrollRequest = nil
         restoreZoom()
         rebuildWatcherIfNeeded()
         restoreTheme()
@@ -147,7 +152,7 @@ final class ReaderModel: ObservableObject {
         currentSourceURL = doc.sourceURI.flatMap {
             FileManager.default.fileExists(atPath: $0) ? URL(fileURLWithPath: $0) : nil
         }
-        resetOutline()
+        scrollRequest = nil
         restoreZoom()
         restoreTheme()
         sessionStore?.setDocument(doc.id, for: windowSessionID)
@@ -193,7 +198,11 @@ final class ReaderModel: ObservableObject {
     }
 
     func jumpToHeading(_ index: Int) {
-        scrollRequest = index
+        nextOutlineNavigationID &+= 1
+        scrollRequest = OutlineNavigationRequest(
+            id: nextOutlineNavigationID,
+            headingIndex: index
+        )
     }
 
     func zoomIn() { zoom = min(zoom * 1.1, 3.0); saveZoom() }
@@ -259,7 +268,6 @@ final class ReaderModel: ObservableObject {
         guard text != markdown else { return false }
 
         markdown = text
-        resetOutline()
         refreshDocs()
         return true
     }
@@ -293,7 +301,6 @@ final class ReaderModel: ObservableObject {
             guard let self, self.currentDocID == id,
                   let text = repo.loadContent(id: id) else { return }
             self.markdown = text
-            self.resetOutline()
             self.refreshDocs()
         }
     }

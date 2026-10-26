@@ -7,3 +7,8 @@ struct OutlineItem: Identifiable, Equatable, Codable {
 
     var id: Int { index }
 }
+
+struct OutlineNavigationRequest: Equatable {
+    let id: UInt64
+    let headingIndex: Int
+}

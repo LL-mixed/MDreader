@@ -20,7 +20,7 @@ struct MarkdownWebView: NSViewRepresentable {
     let isDark: Bool
     var baseDir: URL? = nil
     var zoom: Double = 1.0
-    var scrollRequest: Int? = nil
+    var scrollRequest: OutlineNavigationRequest? = nil
     var exportRequest: Int = 0
     var returnRequest: Int = 0
     var onDropText: ((String, String) -> Void)? = nil
@@ -87,10 +87,7 @@ struct MarkdownWebView: NSViewRepresentable {
             webView.pageZoom = zoom
         }
 
-        if let req = scrollRequest, req != coord.lastScrollRequest {
-            coord.lastScrollRequest = req
-            webView.evaluateJavaScript("window.MDreader && window.MDreader.scrollToHeading(\(req))")
-        }
+        coord.handleScrollRequest(scrollRequest, in: webView)
 
         if exportRequest != coord.lastExportRequest {
             coord.lastExportRequest = exportRequest
@@ -102,9 +99,7 @@ struct MarkdownWebView: NSViewRepresentable {
             Coordinator.loadRenderer(in: webView)
         }
 
-        guard coord.hasRendered, Coordinator.isRendererURL(webView.url) else { return }
-        guard coord.lastMarkdown != markdown || coord.lastDark != isDark else { return }
-        coord.renderCurrentDocument(in: webView)
+        coord.renderIfNeeded(in: webView)
     }
 
     static func exportPDF(_ webView: WKWebView) {
@@ -396,7 +391,8 @@ struct MarkdownWebView: NSViewRepresentable {
         var hasRendered = false
         var lastMarkdown: String
         var lastDark: Bool
-        var lastScrollRequest: Int? = nil
+        var lastBaseDir: URL?
+        var lastScrollRequestID: UInt64? = nil
         var lastExportRequest: Int = 0
         var lastReturnRequest: Int = 0
         var onDropText: ((String, String) -> Void)?
@@ -412,6 +408,17 @@ struct MarkdownWebView: NSViewRepresentable {
             self.isDark = isDark
             self.lastMarkdown = markdown
             self.lastDark = isDark
+        }
+
+        func handleScrollRequest(
+            _ request: OutlineNavigationRequest?,
+            in webView: WKWebView
+        ) {
+            guard let request, request.id != lastScrollRequestID else { return }
+            lastScrollRequestID = request.id
+            webView.evaluateJavaScript(
+                "window.MDreader && window.MDreader.scrollToHeading(\(request.headingIndex))"
+            )
         }
 
         func installLocalLinkHandler(in controller: WKUserContentController) {
@@ -483,9 +490,16 @@ struct MarkdownWebView: NSViewRepresentable {
             return components.url == rendererURL
         }
 
+        func renderIfNeeded(in webView: WKWebView) {
+            guard hasRendered, Self.isRendererURL(webView.url) else { return }
+            guard lastMarkdown != markdown || lastDark != isDark || lastBaseDir != baseDir else { return }
+            renderCurrentDocument(in: webView)
+        }
+
         func renderCurrentDocument(in webView: WKWebView) {
             lastMarkdown = markdown
             lastDark = isDark
+            lastBaseDir = baseDir
             let prepared = baseDir.map {
                 MarkdownWebView.prepareImages(markdown, baseDir: $0)
             } ?? LocalImagePreparation(markdown: markdown, assets: [:])

@@ -160,7 +160,9 @@ Windows 端本地 macOS/Linux 无法 build（WinUI 3/WebView2 仅 Windows），�
 6. **MM6 图标与发布**：应用图标、名称、Release `.app` / DMG。
 7. **MM7 源文件变更追踪（auto-reload）**：当前打开的 `.md` 被外部编辑器修改后自动重载渲染。✅（`SourceFileWatcher` 封装 `DispatchSource`，**per-window** 监听 `ReaderModel.currentSourceURL`；复用幂等的 `DocRepository.refreshFromSource(id:)`——hash 比对，未变不刷新；`.write`/`.extend` 经 0.25s debounce 触发一次 reload，`.delete`/`.rename`（原子保存/删除）尝试 reopen 同 path 重建 source，文件永久消失则自我 cancel；回调在私有 serial queue，`@Published` 写一律切回主线程。`ReaderModel` 新增 `currentDocID`（统一覆盖 file/drag-drop/library 三入口，原 `selectedDocID` 仅库内高亮用）；reload 走轻量路径——直接更新 `markdown`+`resetOutline`+`refreshDocs`，**不**走 `openCached` 以保住 scroll/zoom/outline。Linux/Android/Windows 暂不做，保持各自现状。）
 
-**大纲（Outline）**：sidebar 顶部「库/大纲」切换；大纲数据来自 render.js 的 DOM 标题（`indexHeadings`/`onActiveHeading`/`scrollToHeading`，与 Android 共享零改动），点击跳转 + 滚动高亮当前标题（对应 Android `OutlineDrawer`）。
+**大纲（Outline）**：sidebar 顶部「库/大纲」切换；大纲数据来自 render.js 的 DOM 标题（`indexHeadings`/`onActiveHeading`/`scrollToHeading`，与 Android 共享零改动），点击跳转 + 滚动高亮当前标题（对应 Android `OutlineDrawer`）。macOS 大纲行必须使用具备 press action 的原生 `Button` 语义；每次点击都是独立导航事件，重复点击同一标题以及切换文档后点击相同 index 都必须再次执行，禁止仅按标题 index 去重。
+
+macOS 大纲失效判断统一放在 Markdown 正文变化处；重复打开、重新载入或从源刷新未变正文时，保留已有大纲和当前章节高亮，禁止清空后依赖一次不会发生的重绘。正文变化时清空旧大纲和待处理导航，由新渲染结果填充；正文与主题都相同但源目录变化时，也必须重新渲染以重建本地资源解析。
 
 **缩放（Zoom）**：工具栏 −/百分比/+/重置 + 快捷键 ⌘+/⌘−/⌘0；WKWebView `pageZoom` 缩放正文，outline 字体同步缩放（30%–300%）。
 

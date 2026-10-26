@@ -73,6 +73,129 @@ final class MarkdownWebViewTests: XCTestCase {
         XCTAssertEqual(webView.evaluatedScripts.count, 2)
     }
 
+    func testRenderInvalidationIncludesSourceDirectoryAndSkipsUnchangedPayload() {
+        let webView = RecordingWebView(reportedURL: MarkdownWebView.Coordinator.rendererURL)
+        let coordinator = MarkdownWebView.Coordinator(markdown: "# Current", isDark: false)
+        coordinator.baseDir = URL(fileURLWithPath: "/tmp/first", isDirectory: true)
+        coordinator.webView(webView, didFinish: nil)
+        coordinator.renderIfNeeded(in: webView)
+        XCTAssertEqual(webView.evaluatedScripts.count, 1)
+
+        coordinator.baseDir = URL(fileURLWithPath: "/tmp/second", isDirectory: true)
+        coordinator.renderIfNeeded(in: webView)
+        XCTAssertEqual(webView.evaluatedScripts.count, 2)
+        coordinator.renderIfNeeded(in: webView)
+        XCTAssertEqual(webView.evaluatedScripts.count, 2)
+
+        coordinator.isDark = true
+        coordinator.renderIfNeeded(in: webView)
+        XCTAssertEqual(webView.evaluatedScripts.count, 3)
+        coordinator.markdown = "# Changed"
+        coordinator.renderIfNeeded(in: webView)
+        XCTAssertEqual(webView.evaluatedScripts.count, 4)
+    }
+
+    func testRenderInvalidationDoesNotInjectIntoExternalPages() {
+        let webView = RecordingWebView(reportedURL: URL(string: "https://example.test/")!)
+        let coordinator = MarkdownWebView.Coordinator(markdown: "# Current", isDark: false)
+        coordinator.hasRendered = true
+        coordinator.markdown = "# Changed"
+        coordinator.renderIfNeeded(in: webView)
+        XCTAssertTrue(webView.evaluatedScripts.isEmpty)
+    }
+
+    func testReopeningUnchangedDocumentRetainsRenderedOutlineAndScrollPosition() async throws {
+        let body = "# Title\n\n" + String(repeating: "Paragraph text.\n\n", count: 100) + "## Details"
+        let model = ReaderModel()
+        let zoomDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: zoomDirectory) }
+        model.zoomStore = ZoomStore(directory: zoomDirectory)
+        model.zoomStore?.setZoom(1.6, for: ContentHash.sha256Hex(body))
+        model.openText(body, named: "note.md")
+        let coordinator = MarkdownWebView.Coordinator(markdown: model.markdown, isDark: model.isDark)
+        let loaded = expectation(description: "Outline received from actual renderer")
+        var receivedInitialOutline = false
+        coordinator.onOutline = { items in
+            model.outline = items
+            if items.count == 2 && !receivedInitialOutline {
+                receivedInitialOutline = true
+                loaded.fulfill()
+            }
+        }
+        coordinator.onActiveHeading = { model.activeHeadingIndex = $0 }
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.add(coordinator, name: "mdreaderNative")
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: MarkdownWebView.Coordinator.bridgeBootstrapScript(),
+            injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500), configuration: configuration)
+        view.pageZoom = model.zoom
+        view.navigationDelegate = coordinator
+        let resources = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("shared/render")
+        view.loadFileURL(resources.appendingPathComponent("index.html"), allowingReadAccessTo: resources)
+        await fulfillment(of: [loaded], timeout: 10)
+        let before = try await view.callAsyncJavaScript("""
+            window.__outlineFirst = document.getElementById('content').firstElementChild;
+            window.scrollTo(0, 700);
+            await new Promise(resolve => setTimeout(resolve, 100));
+            return window.scrollY;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let scroll = try XCTUnwrap(before as? Double)
+        XCTAssertGreaterThan(scroll, 0)
+        let outline = model.outline
+        let activeHeading = try XCTUnwrap(model.activeHeadingIndex)
+
+        model.openText(body, named: "copy.md")
+        coordinator.markdown = model.markdown
+        coordinator.isDark = model.isDark
+        coordinator.renderIfNeeded(in: view)
+
+        XCTAssertEqual(model.outline, outline)
+        XCTAssertEqual(model.activeHeadingIndex, activeHeading)
+        XCTAssertEqual(model.zoom, 1.6)
+        XCTAssertEqual(view.pageZoom, 1.6)
+        let after = try await view.evaluateJavaScript("window.scrollY")
+        XCTAssertEqual(try XCTUnwrap(after as? Double), scroll, accuracy: 1)
+        let unchangedDOM = try await view.evaluateJavaScript(
+            "window.__outlineFirst === document.getElementById('content').firstElementChild"
+        )
+        XCTAssertEqual(unchangedDOM as? Bool, true)
+
+        let changed = expectation(description: "Changed document reports a new outline")
+        coordinator.onOutline = { items in
+            model.outline = items
+            if items.map(\.text) == ["Replacement"] { changed.fulfill() }
+        }
+        model.openText("# Replacement", named: "changed.md")
+        XCTAssertTrue(model.outline.isEmpty)
+        coordinator.markdown = model.markdown
+        coordinator.renderIfNeeded(in: view)
+        await fulfillment(of: [changed], timeout: 10)
+        XCTAssertEqual(model.outline.map(\.text), ["Replacement"])
+    }
+
+    func testDistinctRequestsForSameHeadingAreDispatchedEveryTime() {
+        let rendererURL = MarkdownWebView.Coordinator.rendererURL
+        let webView = RecordingWebView(reportedURL: rendererURL)
+        let coordinator = MarkdownWebView.Coordinator(markdown: "# Current", isDark: false)
+        let first = OutlineNavigationRequest(id: 1, headingIndex: 9)
+        let repeatedClick = OutlineNavigationRequest(id: 2, headingIndex: 9)
+
+        coordinator.handleScrollRequest(nil, in: webView)
+        coordinator.handleScrollRequest(first, in: webView)
+        coordinator.handleScrollRequest(first, in: webView)
+        coordinator.handleScrollRequest(repeatedClick, in: webView)
+
+        XCTAssertEqual(
+            webView.evaluatedScripts,
+            [
+                "window.MDreader && window.MDreader.scrollToHeading(9)",
+                "window.MDreader && window.MDreader.scrollToHeading(9)",
+            ]
+        )
+    }
+
     func testLocalLinkScriptInterceptsRawLocalHrefOnlyOnRendererPage() {
         let script = MarkdownWebView.localLinkScript()
 
