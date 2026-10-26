@@ -114,6 +114,9 @@ MDreader/
 ```
 
 **macOS**（在 `macos/` 下，需 `brew install xcodegen`）：
+
+版本号以 `macos/project.yml` 的 `MARKETING_VERSION` 和 `CURRENT_PROJECT_VERSION` 为唯一来源；生成的 Info.plist 必须分别通过 `$(MARKETING_VERSION)` 和 `$(CURRENT_PROJECT_VERSION)` 引用，禁止依赖 XcodeGen 默认版本或手改生成物。发布时递增构建号，并核对构建出的 `.app` 实际版本。
+
 ```
 xcodegen generate
 xcodebuild -project MDreader.xcodeproj -scheme MDreader -configuration Debug -destination 'platform=macOS' build
