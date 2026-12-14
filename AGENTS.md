@@ -30,10 +30,11 @@
 | Linux 渲染 | **WebKitGTK 6**（webkitgtk-6.0） | 与 macOS WKWebView **同属 WebKit**，共享 `window.webkit.messageHandlers` 桥接 API，JS 桥近乎逐字复刻；Linux 桌面原生 WebView |
 | Linux 缓存 | SQLite（rusqlite，bundled） | 关系型查询/观察最合适（对应 Android Room / macOS SwiftData）；bundled 省运行时依赖 |
 | Linux 工程 | `cargo` + `build.rs`（GResource 内嵌 `shared/render`） | 原生构建工具、可复现；对齐 gradle/xcodegen 取向 |
-| Windows 语言/UI | C# / WinUI 3（Windows App SDK，.NET 8 LTS） | Windows 最原生栈；延续「每端选该平台最强原生栈」（对应 macOS=SwiftUI、Linux=GTK4）；控件齐全，符合「美观是最高准则」 |
+| Windows 语言/UI | C# / WinUI 3（Windows App SDK **1.8.x**，.NET 8 LTS） | Windows 最原生栈；延续「每端选该平台最强原生栈」（对应 macOS=SwiftUI、Linux=GTK4）；控件齐全，符合「美观是最高准则」。WASDK 必须 ≥ 1.6：1.5 的 `Microsoft.WinUI.dll` 自带一份 WebView2 Core 类型，与显式引用的 WebView2 SDK 重名冲突（CS0433），1.6 起才改为引用 WebView2 SDK |
 | Windows WebView | **WebView2**（Edge Chromium，Win10 1809+ 预装 runtime） | 微软官方桌面 WebView 事实标准；与 WKWebView / WebKitGTK 并列，各端原生 WebView |
-| Windows 缓存 | `Microsoft.Data.Sqlite` + 手写 SQL（对应 rusqlite） | 正文落 `%LOCALAPPDATA%\MDreader\docs\<uuid>.md` + SHA-256 去重 |
-| Windows 工程 | `.sln` + `csproj`（SDK-style，unpackaged）；便携 zip（self-contained） | `dotnet build/test/publish` 统一命令行入口；解压即用、免签名，对齐 Linux `install.sh` 模式 |
+| Windows 缓存 | `Microsoft.Data.Sqlite` + 手写 SQL（对应 rusqlite） | 正文落 `%LOCALAPPDATA%\MDreader\docs\<uuid>.md` + SHA-256 去重；安装目录与数据目录同为该路径 |
+| Windows 图标 | `scripts\make-icon.ps1` 由 macOS AppIcon PNG 合成 `Assets\app.ico`（`ApplicationIcon`；同时复制到输出目录供运行时使用） | 与 Linux「复用 macOS PNG」一致。exe 内嵌图标供任务栏、`.md` 关联与开始菜单快捷方式使用；窗口自身不带图标，标题栏须由 `AppWindow.SetIcon` 显式指向同一个 `.ico`，否则显示系统默认图标 |
+| Windows 工程 | `.sln` + `csproj`（SDK-style，unpackaged）；便携 zip（self-contained：自带 .NET 运行时 + Windows App Runtime） | `dotnet build/test/publish` 统一命令行入口；解压即用、免签名，目标机免装运行时与框架包，对齐 Linux `install.sh` 模式 |
 | 跨端复用 | **monorepo：`android/` + `macos/` + `linux/` + `windows/` + `shared/`** | `shared/render/`（index.html / render.js / CSS / marked / highlight / KaTeX / mermaid）是渲染资源**唯一来源**，四端构建各自打包；纯工具逻辑（SvgGuard / MermaidFenceNormalizer / ContentHash / DateBuckets 等）各端重写，不跨语言共享 |
 
 > 这些决策是默认方案，若有更好的第一性路径直接提出来改文档、再改实践。
@@ -87,12 +88,14 @@ MDreader/
 ├── windows/                       # Windows 工程（dotnet + WinUI 3 + WebView2）
 │   ├── MDreader.sln
 │   ├── MDreader/                  # C# 源码（App / MainWindow / LibraryModel）
-│   │   ├── MDreader.csproj        # unpackaged；shared/render 作 render/ Content 复制
+│   │   ├── MDreader.csproj        # unpackaged；shared/render 作 render/ Content 复制；EnableMsixTooling 必须为 true
+│   │   ├── Assets/app.ico         # 应用图标（make-icon.ps1 生成，入库）
+│   │   ├── SplitterBar.cs         # 侧栏/正文分隔条（WinUI 3 无内置 GridSplitter）
 │   │   ├── Render/                # WebView2 + BridgeShim（mdreaderNative）+ Payload + Preprocess + Outline
 │   │   ├── Store/                 # DocRepository(Sqlite) / DocStore / Session/Zoom/Settings
 │   │   └── Util/                  # ContentHash / SvgGuard / MermaidFence / Fence / Titles / DateBuckets
-│   ├── MDreader.Tests/            # xUnit 单测（向量对齐 Rust/Swift）
-│   └── scripts/                   # install.ps1（注册 .md ProgId）/ build.ps1（self-contained zip）
+│   ├── MDreader.Tests/            # xUnit 单测（向量对齐 Rust/Swift）；不放 UseWinUI
+│   └── scripts/                   # build.ps1（self-contained zip）/ install.ps1（用户级安装 + .md 关联）/ make-icon.ps1（图标）
 ├── shared/                        # 跨端 common，渲染资源唯一来源
 │   ├── render/                    # index.html / render.js / render.css / marked / highlight / KaTeX / mermaid
 │   └── sample.md                  # 内置样例文档
@@ -110,6 +113,7 @@ MDreader/
 - **任何功能都必须有命令行入口 + 测试用例**（见全局准则）：纯逻辑（哈希、文件名、模板拼装、SVG/Mermaid 预处理等）走单元测试；UI/Intent 行为留 instrumentation 测试或手动验证清单。
 - **每次改动后完整通过所有测试用例**，再提交。
 - 工具链：JDK 17（`JAVA_HOME` 指向 JDK 17；本机用 `/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home`）+ Android SDK（`ANDROID_HOME` 指向 SDK 根，含 platform-tools、platforms;android-34、build-tools;34.0.0）。
+- Windows 工具链：.NET 8 SDK + WebView2 Runtime（Win10/11 预装），**无需 Visual Studio**。本机的 .NET 8 SDK 是用户级安装 `C:\Users\ll\.dotnet`，不在系统 PATH 上（PATH 里的 `dotnet` 仍是 6.0）——跑 `windows/` 下任何命令前先把该目录放到 PATH 最前面。
 
 **Android**（在 `android/` 下）：
 ```
@@ -157,10 +161,19 @@ TUI 是独立 crate（`tui/`），与 GUI 共享 `mdreader_core` 纯逻辑层（
 ```
 dotnet build MDreader.sln -c Release          # 构建
 dotnet test MDreader.sln                       # xUnit 单测（向量对齐 Rust/Swift）
-.\scripts\build.ps1                            # 出 self-contained 便携 zip（解压即用）
-.\scripts\install.ps1                          # 用户级安装：解压 + 注册 .md ProgId（HKCU，免管理员）
+.\scripts\build.ps1                            # 出 self-contained 便携 zip（自带 .NET + Windows App Runtime，内含 install.ps1）
+.\scripts\install.ps1 -Source .\publish        # 用户级安装：复制到 %LOCALAPPDATA%\MDreader + 注册 .md 关联（HKCU，免管理员）
+.\scripts\install.ps1 -Source .\mdreader-windows-x64.zip   # 或直接从 zip 安装（解压后在包内运行 install.ps1 同理）
 .\scripts\install.ps1 -SetDefault              # 注册后引导系统设置选默认（UserChoice 限制，无法静默）
+.\scripts\install.ps1 -Uninstall               # 卸载：删程序文件与本应用注册项，保留缓存库（-PurgeData 连缓存一起删）
 ```
+实测得出的硬约束：
+- `build.ps1` 里的 `-p:Platform=x64 -p:WindowsAppSDKSelfContained=true` 不可省：self-contained 模式拒绝 `Platform=AnyCPU`，且缺后者时 zip 不带 Windows App Runtime。
+- `MDreader.csproj` 的 `EnableMsixTooling` 必须为 `true`（即使 unpackaged）：否则应用 PRI（编译后的 XAML）不进发布产物，启动即 `0xC000027B`。
+- 含中文的 `.ps1` 必须存为 **UTF-8 with BOM**：Windows 自带的 PowerShell 5.1 对无 BOM 文件按 ANSI 解码，会把换行并入注释而报语法错误。
+- `install.ps1` 绝不能对已存在的注册表键 `New-Item -Force`（会重建键、清空其它程序在 `.md\OpenWithProgids` 下的登记），只增改 `MDreader.md` 自己的值。
+- 未打包的 WinUI 3 窗口自身不带图标（`WM_GETICON` 为空）：标题栏显示系统默认图标，而任务栏取 exe 内嵌图标，两者对不上。窗口构造时必须 `AppWindow.SetIcon` 指向输出目录里的 `Assets\app.ico`。
+
 Windows 端本地 macOS/Linux 无法 build（WinUI 3/WebView2 仅 Windows），验证走 `.github/workflows/windows-ci.yml`（push 触发 `dotnet build` + `dotnet test`）。
 
 ## 增量交付里程碑
@@ -225,13 +238,16 @@ macOS 大纲失效判断统一放在 Markdown 正文变化处；重复打开、�
 ### Windows 里程碑（C# + WinUI 3 + WebView2，复用 shared/render）
 
 1. **WM1 脚手架**：`.sln` + `csproj`（unpackaged WinUI 3）+ `App`/`MainWindow` + WebView2 + `SetVirtualHostNameToFolderMapping("app.local", ...)` 加载 `shared/render` + `mdreaderNative` shim 骨架。
-2. **WM2 渲染内核**：完整桥（`AddScriptToExecuteOnDocumentCreated` shim + `WebMessageReceived` + `ExecuteScriptAsync`）+ payload 预处理；移植纯逻辑 + xUnit 向量对齐：`ContentHash`/`SvgGuard`/`MermaidFenceNormalizer`/`Fence`/`Preprocess`。
+2. **WM2 渲染内核**：完整桥（`AddScriptToExecuteOnDocumentCreated` 只装**静态** `mdreaderNative` + `WebMessageReceived` + 每次 `NavigationCompleted` 用 `ExecuteScriptAsync` 注入当前 payload）+ payload 预处理；正文主题跟随窗口 `ActualTheme`（即系统明暗）。移植纯逻辑 + xUnit 向量对齐：`ContentHash`/`SvgGuard`/`MermaidFenceNormalizer`/`Fence`/`Preprocess`。桥不内嵌文档快照的原因同 macOS「WebView 重载语义」：WebView2 每次重载都会重跑 document-start 脚本。
 3. **WM3 文件打开者**：`Environment.GetCommandLineArgs` 处理 `.md` 参数（unpackaged 双击/`MDreader.exe file.md`）；`install.ps1` 注册 `.md` ProgId（HKCU）；页面内 drop script（`postMessage` dropFile）。
 4. **WM4 缓存层**：`Microsoft.Data.Sqlite` 元数据 + `%LOCALAPPDATA%\MDreader\docs\<uuid>.md` 正文 + SHA-256 去重；移植 `DocRepository`/`DocStore` + 单测。
-5. **WM5 内容管理**：split sidebar（库/大纲切换）+ `CollectionViewSource` 日期分组列表 + 搜索 + 右键 `MenuFlyout`（收藏/从源刷新/新窗口/删除）+ 大纲（DOM 标题 + 点击跳转）+ 缩放（工具栏 + Ctrl±0 + 按 content-hash 持久化）+ session restore。
-6. **WM6 发布**：`build.ps1`（self-contained zip）+ `install.ps1`/`-SetDefault`/`-Uninstall` + 外部编辑器（`Process.Start`，argv 直起）+ PDF 导出（`PrintToPdfAsync`）+ 关于（`ContentDialog`）+ `release.yml` 加 `build-windows` job。
-   - **有意分歧（非缺陷）**：① 默认应用 `--set-default` 无法静默（Win10/11 `UserChoice` hash 保护），仅注册 ProgId + 引导用户在系统设置确认；② 外部链接交默认浏览器（对齐 Linux）；③ 发布为便携 zip（self-contained），非 MSIX（免签名，对齐 Linux `install.sh`）。
-   - 状态：代码完成，待 push + Windows CI 验证 build/test（本地 macOS 无法 build WinUI 3）。
+5. **WM5 内容管理**：split sidebar（库/大纲切换 + 可拖拽分隔条 `SplitterBar`，双击复位）+ `CollectionViewSource` 日期分组列表 + 搜索 + 右键 `MenuFlyout`（收藏/从源刷新/新窗口/删除）+ 大纲（DOM 标题 + 点击跳转）+ 缩放（工具栏 + Ctrl±0，主行与小键盘键都支持；页面 CSS zoom 实现，按 content-hash 持久化）+ session restore。
+6. **WM6 发布**：`build.ps1`（self-contained zip）+ `install.ps1`/`-Source`/`-SetDefault`/`-Uninstall`/`-PurgeData`（注册 `.md` ProgId + `Applications\MDreader.exe` + 开始菜单快捷方式）+ 应用图标（`make-icon.ps1`）+ 外部编辑器（`Process.Start`，argv 直起）+ PDF 导出（`PrintToPdfAsync`）+ 关于（`ContentDialog`）+ `release.yml` 的 `build-windows` job 直接调用 `build.ps1`。
+   - **有意分歧（非缺陷）**：① 默认应用 `-SetDefault` 无法静默（Win10/11 `UserChoice` hash 保护），仅注册关联 + 引导用户在系统设置确认；② 外部链接交默认浏览器（对齐 Linux）；③ 发布为便携 zip（self-contained），非 MSIX（免签名，对齐 Linux `install.sh`）；④ 卸载默认保留缓存库（安装目录即数据目录）。
+   - **状态（2026-12-14 实测：Windows 11 26300 / .NET SDK 8.0.428 / Windows App SDK 1.8.260921001 / WebView2 Runtime 158）**：`dotnet build` 0 错误，77 个 xUnit 单测全绿；`build.ps1` 产出 87.8MB zip；`install.ps1` 装入 `%LOCALAPPDATA%\MDreader` 并从安装位置启动验证通过（路径含空格与中文的 `.md`、KaTeX/表格/代码高亮/任务列表、深色主题、库列表与会话恢复、大纲切换与点击跳转、Ctrl+小键盘+/−/0 缩放、关于对话框、标题栏与任务栏图标一致）。Windows CI 待 push 后首次运行。
+   - **首次在 Windows 上实编时修掉的移植缺陷**（原代码从未在 Windows 上编译过）：① `GridSplitter` 不在 WinUI 3（属 Community Toolkit）→ 自写 `SplitterBar`；② Windows App SDK 1.5 与 WebView2 SDK 类型冲突（CS0433）→ 升 1.8；③ `{ThemeResource AppBarBackground}` 键不存在、运行时才崩 → `LayerFillColorDefaultBrush`；④ `CoreWebView2.ZoomFactor` / `new CoreWebView2PrintSettings()` 不存在 → CSS zoom / `Environment.CreatePrintSettings()`；⑤ `EnableMsixTooling=false` 时 PRI 不进发布产物 → 启动即 `0xC000027B`；⑥ 测试工程带 `UseWinUI` 导致依赖不复制到输出、测试宿主起不来；⑦ `install.ps1` 对已存在的 `.md` 键 `New-Item -Force` 会清空其它程序的登记；⑧ `DocRepository.QueryFirstOrDefault` 局部变量重名；⑨ 主题写死浅色、启动打开文档后不刷新库列表、外部链接在阅读器 WebView 内导航。
+   - **待人工确认**（自动化验证会在正在使用的桌面上抢焦点、注入键鼠，不再用脚本做）：分隔条拖拽调宽；焦点在正文内时按 F5 重载会先重读源文件。
+   - **已知行为（与 macOS 一致，非缺陷）**：无文件监听；同一文件内容变化后再次打开会在「库」里新增一条（去重键是内容哈希，非路径）。
 
 ## 编码约定
 

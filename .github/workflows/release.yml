@@ -126,16 +126,14 @@ jobs:
       - name: 单元测试
         run: dotnet test windows/MDreader.sln -c Release
 
+      # 与本地同一入口：publish + 压缩，自带 .NET 运行时与 Windows App Runtime。
       - name: 发布 self-contained 便携版
-        run: dotnet publish windows/MDreader/MDreader.csproj -c Release -r win-x64 --self-contained true -o publish
-
-      - name: 压缩 zip
-        run: Compress-Archive -Path publish/* -DestinationPath mdreader-windows-x64.zip
+        run: powershell -ExecutionPolicy Bypass -File windows/scripts/build.ps1
 
       - uses: actions/upload-artifact@v5
         with:
           name: mdreader-windows
-          path: mdreader-windows-x64.zip
+          path: windows/mdreader-windows-x64.zip
 
   release:
     needs: [build-linux, build-macos, build-android, build-windows]

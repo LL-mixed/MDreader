@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -37,6 +38,11 @@ public sealed partial class MainWindow : Window
         "  });" +
         "})();";
 
+    /// <summary>URL of the bundled renderer page (app.local is mapped to the bundled render/ folder).</summary>
+    private const string RenderUrl = "https://app.local/index.html";
+
+    private const double SidebarDefaultWidth = 300;
+
     private readonly DocRepository _repo;
     private readonly SessionStore _session;
     private readonly ZoomStore _zoom;
@@ -48,12 +54,32 @@ public sealed partial class MainWindow : Window
     private string? _currentTitle;
     private bool _favFilter;
     private string? _searchQuery;
-    private bool _loaded;
+
+    // Source of truth for what the page shows. The bridge is a static API, so every page load
+    // (first navigation and each later reload alike) is rendered from these — never from a
+    // snapshot taken when the WebView was created.
+    private string? _currentMarkdown;
+    private string? _currentBaseDir;
+    private bool _navigating;
+    private bool _pageLoaded;
+
+    private bool _splitterDrag;
+    private double _splitterStartX;
+    private double _splitterStartWidth;
+
+    // Zoom currently applied to the page (see ApplyZoomScript).
+    private double _zoomFactor = 1.0;
 
     public MainWindow(string? filePath)
     {
         InitializeComponent();
         Title = "MDreader";
+        // Reader layout needs the room: same default as the Linux port (macOS uses 1000x640).
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1100, 700));
+        // The window has no icon of its own otherwise: the title bar would show the system
+        // default while the taskbar shows the exe's embedded icon.
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico"));
+        AddMainRowZoomAccelerators();
         var dir = DataDir;
         Directory.CreateDirectory(dir);
         _repo = DocRepository.Open(dir);
@@ -106,6 +132,8 @@ public sealed partial class MainWindow : Window
         _session.SetLastDocID(id);
         await RenderDocumentAsync(md, doc.SourceUri != null ? Path.GetDirectoryName(doc.SourceUri) : null);
         ApplyZoom();
+        // Opening bumps opened_at and may add the row itself (first open of a file).
+        LoadLibrary();
     }
 
     private async Task OpenSampleAsync()
@@ -114,6 +142,7 @@ public sealed partial class MainWindow : Window
         var md = File.Exists(samplePath) ? await File.ReadAllTextAsync(samplePath) : "# MDreader";
         _currentHash = ContentHash.Sha256Hex(md);
         _currentTitle = "MDreader";
+        _currentId = null;
         _currentSourceUri = null;
         await RenderDocumentAsync(md, AppContext.BaseDirectory);
         ApplyZoom();
@@ -122,39 +151,117 @@ public sealed partial class MainWindow : Window
     private async Task EnsureWebViewAsync()
     {
         if (WebView.CoreWebView2 != null) return;
-        await WebView.EnsureCoreWebView2Async();
-        var core = WebView.CoreWebView2;
+        // The WebView2 profile (cache, storage) lives under the data dir. The default location
+        // is next to the exe, which fails when the app is installed in a read-only folder.
+        var environment = await CoreWebView2Environment.CreateWithOptionsAsync(
+            null, Path.Combine(DataDir, "WebView2"), null);
+        await WebView.EnsureCoreWebView2Async(environment);
+        if (WebView.CoreWebView2 is not { } core) return;
         var renderDir = Path.Combine(AppContext.BaseDirectory, "render");
         core.SetVirtualHostNameToFolderMapping(
             "app.local", renderDir, CoreWebView2HostResourceAccessKind.Allow);
         core.WebMessageReceived += OnWebMessageReceived;
+        core.NavigationStarting += OnNavigationStarting;
+        // Re-inject the current document on every load: covers the first navigation and any
+        // later reload (F5 / context menu), which re-creates the page from scratch.
+        core.NavigationCompleted += OnNavigationCompleted;
         await core.AddScriptToExecuteOnDocumentCreatedAsync(DropScript);
+        await core.AddScriptToExecuteOnDocumentCreatedAsync(BridgeShim.Build());
+    }
+
+    /// <summary>
+    /// Only the renderer page loads in this WebView. Web links in the document go to the system
+    /// browser instead of replacing the reader (same policy as the Linux port).
+    /// </summary>
+    private void OnNavigationStarting(
+        object? sender, Microsoft.Web.WebView2.Core.CoreWebView2NavigationStartingEventArgs e)
+    {
+        if (e.Uri != RenderUrl
+            && (e.Uri.StartsWith("http://") || e.Uri.StartsWith("https://")))
+        {
+            e.Cancel = true;
+            try
+            {
+                System.Diagnostics.Process.Start(
+                    new System.Diagnostics.ProcessStartInfo(e.Uri) { UseShellExecute = true });
+            }
+            catch
+            {
+                // No handler registered for the link — ignore.
+            }
+        }
     }
 
     private async Task RenderDocumentAsync(string md, string? baseDir)
     {
         await EnsureWebViewAsync();
-        var core = WebView.CoreWebView2;
-        var payload = PayloadBuilder.BuildJson(md, dark: false, baseDir);
-        if (!_loaded)
+        _currentMarkdown = md;
+        _currentBaseDir = baseDir;
+        if (!_pageLoaded)
         {
-            await core.AddScriptToExecuteOnDocumentCreatedAsync(BridgeShim.Build(payload));
-            core.Navigate("https://app.local/index.html");
-            _loaded = true;
+            // While the first load is in flight, just remember the latest document;
+            // OnNavigationCompleted renders whatever is current when the page is up.
+            if (_navigating) return;
+            _navigating = true;
+            WebView.CoreWebView2.Navigate(RenderUrl);
+            return;
         }
-        else
+        await InjectPayloadAsync();
+    }
+
+    private async Task InjectPayloadAsync() =>
+        await WebView.CoreWebView2.ExecuteScriptAsync(
+            "window.__mdrPayload = " + PayloadBuilder.BuildJson(_currentMarkdown ?? "", dark: IsDarkTheme, _currentBaseDir) +
+            "; if(window.MDreader){window.MDreader.render();}");
+
+    // The page follows the window's effective theme, which tracks the system light/dark setting.
+    private bool IsDarkTheme => Root.ActualTheme == ElementTheme.Dark;
+
+    private void OnRootThemeChanged(object sender, object e)
+    {
+        if (_pageLoaded) _ = InjectPayloadAsync();
+    }
+
+    private async void OnNavigationCompleted(
+        object? sender, Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs e)
+    {
+        if (WebView.CoreWebView2.Source != RenderUrl) return;
+        _navigating = false;
+        try
         {
-            await core.ExecuteScriptAsync(
-                "window.__mdrPayload = " + payload + "; if(window.MDreader){window.MDreader.render();}");
+            if (!e.IsSuccess) return;
+            if (_pageLoaded && _currentId is Guid id)
+            {
+                // Reload of an already-rendered page: re-read the source file first. The Windows
+                // port has no file watcher, so a reload is the signal that it may have changed.
+                if (_repo.RefreshFromSource(id)) LoadLibrary();
+                if (_repo.LoadContent(id) is { } md) _currentMarkdown = md;
+            }
+            _pageLoaded = true;
+            await InjectPayloadAsync();
+            ApplyZoom();
+        }
+        catch
+        {
+            // WebView torn down mid-navigation — ignore.
         }
     }
 
     private void ApplyZoom()
     {
         if (WebView.CoreWebView2 == null || _currentHash == null) return;
-        var z = _zoom.ZoomFor(_currentHash) ?? 1.0;
-        WebView.CoreWebView2.ZoomFactor = z;
-        ZoomLabel.Text = Math.Round(z * 100) + "%";
+        _zoomFactor = _zoom.ZoomFor(_currentHash) ?? 1.0;
+        ApplyZoomScript();
+    }
+
+    // CSS zoom on the page root: the WinUI WebView2 control exposes no ZoomFactor (that lives
+    // on the controller it keeps private), and a page reload discards the style, so this is
+    // re-applied after every navigation.
+    private void ApplyZoomScript()
+    {
+        ZoomLabel.Text = Math.Round(_zoomFactor * 100) + "%";
+        _ = WebView.CoreWebView2?.ExecuteScriptAsync(
+            "document.documentElement.style.zoom = " + _zoomFactor.ToString(CultureInfo.InvariantCulture) + ";");
     }
 
     private void LoadLibrary()
@@ -167,8 +274,8 @@ public sealed partial class MainWindow : Window
 
     private void OnTabToggle(object sender, RoutedEventArgs e)
     {
-        if (sender == LibTab && LibTab.IsChecked == true) OutlineTab.IsChecked = false;
-        else if (sender == OutlineTab && OutlineTab.IsChecked == true) LibTab.IsChecked = false;
+        if (ReferenceEquals(sender, LibTab) && LibTab.IsChecked == true) OutlineTab.IsChecked = false;
+        else if (ReferenceEquals(sender, OutlineTab) && OutlineTab.IsChecked == true) LibTab.IsChecked = false;
         if (LibTab.IsChecked != true && OutlineTab.IsChecked != true) LibTab.IsChecked = true;
         DocList.Visibility = LibTab.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         OutlineList.Visibility = OutlineTab.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
@@ -229,17 +336,61 @@ public sealed partial class MainWindow : Window
     private void OnZoomOut(object sender, RoutedEventArgs e) => BumpZoom(-0.1);
     private void OnZoomReset(object sender, RoutedEventArgs e) => SetZoom(1.0);
 
+    // Ctrl+- / Ctrl++ on the main row. VK_OEM_MINUS / VK_OEM_PLUS have no names in VirtualKey,
+    // so they cannot be written as XAML accelerator keys (WMC0055). "+" is Shift+= there, which
+    // is why the zoom-in key gets a Ctrl+Shift variant too.
+    private void AddMainRowZoomAccelerators()
+    {
+        ZoomOutButton.KeyboardAccelerators.Add(MainRowAccelerator(0xBD));
+        ZoomInButton.KeyboardAccelerators.Add(MainRowAccelerator(0xBB));
+        ZoomInButton.KeyboardAccelerators.Add(MainRowAccelerator(0xBB, shift: true));
+    }
+
+    private static KeyboardAccelerator MainRowAccelerator(int virtualKey, bool shift = false)
+    {
+        var modifiers = Windows.System.VirtualKeyModifiers.Control;
+        if (shift) modifiers |= Windows.System.VirtualKeyModifiers.Shift;
+        return new KeyboardAccelerator { Key = (Windows.System.VirtualKey)virtualKey, Modifiers = modifiers };
+    }
+
+    // Sidebar/column splitter (WinUI 3 has no GridSplitter): the 10px bar captures the
+    // pointer on press and tracks its X against the root grid, which never moves.
+    private void OnSplitterPressed(object sender, PointerRoutedEventArgs e)
+    {
+        _splitterDrag = true;
+        _splitterStartX = e.GetCurrentPoint(Root).Position.X;
+        _splitterStartWidth = SidebarColumn.Width.Value;
+        Splitter.CapturePointer(e.Pointer);
+    }
+
+    private void OnSplitterMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_splitterDrag) return;
+        var width = _splitterStartWidth + e.GetCurrentPoint(Root).Position.X - _splitterStartX;
+        SidebarColumn.Width = new GridLength(Math.Clamp(width, 160, 560));
+    }
+
+    private void OnSplitterReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_splitterDrag) Splitter.ReleasePointerCapture(e.Pointer);
+    }
+
+    private void OnSplitterCaptureLost(object sender, PointerRoutedEventArgs e) => _splitterDrag = false;
+
+    private void OnSplitterDoubleTapped(object sender, DoubleTappedRoutedEventArgs e) =>
+        SidebarColumn.Width = new GridLength(SidebarDefaultWidth);
+
     private void BumpZoom(double delta)
     {
         if (WebView.CoreWebView2 == null) return;
-        SetZoom(Math.Clamp(WebView.CoreWebView2.ZoomFactor + delta, 0.3, 3.0));
+        SetZoom(Math.Clamp(_zoomFactor + delta, 0.3, 3.0));
     }
 
     private void SetZoom(double z)
     {
         if (WebView.CoreWebView2 == null) return;
-        WebView.CoreWebView2.ZoomFactor = z;
-        ZoomLabel.Text = Math.Round(z * 100) + "%";
+        _zoomFactor = z;
+        ApplyZoomScript();
         if (_currentHash != null) _zoom.SetZoom(z, _currentHash);
     }
 
@@ -286,7 +437,8 @@ public sealed partial class MainWindow : Window
         var path = Path.Combine(Path.GetTempPath(), name + ".pdf");
         try
         {
-            await WebView.CoreWebView2.PrintToPdfAsync(path, new CoreWebView2PrintSettings());
+            await WebView.CoreWebView2.PrintToPdfAsync(
+                path, WebView.CoreWebView2.Environment.CreatePrintSettings());
             Title = (_currentTitle ?? "MDreader") + " — 已导出 " + path;
         }
         catch
@@ -307,7 +459,10 @@ public sealed partial class MainWindow : Window
         await dlg.ShowAsync();
     }
 
-    private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    // Fully qualified: WinUI's own WebView2 control declares same-named args in
+    // Microsoft.UI.Xaml.Controls (CS0433). These are CoreWebView2's events, so the Core types apply.
+    private void OnWebMessageReceived(
+        object? sender, Microsoft.Web.WebView2.Core.CoreWebView2WebMessageReceivedEventArgs e)
     {
         try
         {

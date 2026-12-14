@@ -13,21 +13,33 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWinUI>true</UseWinUI>
     <WindowsPackageType>None</WindowsPackageType>
-    <EnableMsixTooling>false</EnableMsixTooling>
+    <!-- Keep true even though the app is unpackaged: it puts the app's resource index
+         (<AssemblyName>.pri, holding the compiled XAML) into the publish output. With it false
+         the PRI is built but dropped from publish, and the self-contained app then cannot load
+         its XAML and exits at startup with 0xC000027B. -->
+    <EnableMsixTooling>true</EnableMsixTooling>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Generated from the macOS AppIcon PNGs by scripts\make-icon.ps1 (same reuse as Linux). -->
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <Version>0.1.0</Version>
   </PropertyGroup>
 
-  <!--
-    Floating patch versions on purpose: maximize the chance the first CI restore
-    succeeds without a known-exact version. Pin to concrete versions after CI is
-    green and we can read back the resolved versions from the restore log.
-  -->
+  <!-- An unpackaged WinUI 3 window carries no icon of its own: the title bar falls back to the
+       system default even though the taskbar takes the exe's embedded icon. MainWindow points the
+       window at this copy at runtime (AppWindow.SetIcon), so it has to sit next to the exe. -->
   <ItemGroup>
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.5.*" />
-    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.*" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.*" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.*" />
+    <None Update="Assets\app.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Pinned to the versions resolved and verified on .NET SDK 8.0.428 (2026-12). The Windows
+       App SDK must stay >= 1.6: 1.5 ships its own copy of the WebView2 types, which collides with
+       the WebView2 SDK reference (CS0433). Bump deliberately, one line at a time, rather than
+       floating. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.34" />
   </ItemGroup>
 
   <!-- shared/render is the single source of truth (physical path ../../shared).

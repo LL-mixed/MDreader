@@ -206,7 +206,13 @@ public sealed class DocRepository : IDisposable
 
     public void Dispose()
     {
-        lock (_gate) _conn.Dispose();
+        lock (_gate)
+        {
+            _conn.Dispose();
+            // The connection pool keeps cache.db open after Dispose, which leaves the file
+            // locked (and keeps the unit tests from deleting their temp directories).
+            SqliteConnection.ClearPool(_conn);
+        }
     }
 
     private void Exec(string sql, params (string Name, object? Value)[] args)
@@ -222,8 +228,8 @@ public sealed class DocRepository : IDisposable
         foreach (var (n, v) in args) cmd.Parameters.AddWithValue(n, v ?? System.DBNull.Value);
         using var r = cmd.ExecuteReader();
         if (!r.Read()) return default;
-        var v = r.GetValue(0);
-        return v is System.DBNull ? default : (T)v;
+        var value = r.GetValue(0);
+        return value is System.DBNull ? default : (T)value;
     }
 
     private static long NowMillis() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
