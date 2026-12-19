@@ -181,6 +181,40 @@ final class ReaderModelTests: XCTestCase {
         XCTAssertEqual(ReaderModel.markdownFilename(for: "  "), "MDreader.md")
     }
 
+    func testPathActionsAndPDFNameUseTheCurrentTabEvenWhenContentIsShared() throws {
+        let (repo, session) = try makeRepo()
+        let first = makeModel(repository: repo, session: session)
+        let second = makeModel(repository: repo, session: session)
+        let a = try writeSource("one.md", "# Shared")
+        let b = try writeSource("报告 v1.2.MARKDOWN", "# Shared")
+        first.open(a)
+        second.open(b)
+        XCTAssertEqual(first.currentDocID, second.currentDocID)
+        XCTAssertEqual(first.sourcePathForActions, a.path)
+        XCTAssertEqual(second.sourcePathForActions, b.path)
+        XCTAssertEqual(second.suggestedPDFFilename, "报告 v1.2.pdf")
+        second.navigatedAway = true
+        XCTAssertNil(second.sourcePathForActions)
+        second.navigatedAway = false
+        second.openText("# Shared", named: "draft.v2.md")
+        XCTAssertNil(second.sourcePathForActions)
+        XCTAssertEqual(second.suggestedPDFFilename, "draft.v2.pdf")
+        second.loadSample()
+        XCTAssertNil(second.sourcePathForActions)
+        XCTAssertEqual(second.suggestedPDFFilename, "MDreader.pdf")
+    }
+
+    func testCachedPathAndPDFNameSurviveMissingSource() throws {
+        let (repo, session) = try makeRepo()
+        let model = makeModel(repository: repo, session: session)
+        let path = "/missing/Stored Name.v3.md"
+        repo.cache(title: "Display title", markdown: "# Hello", sourceURI: path)
+        model.openCached(try XCTUnwrap(repo.all().first))
+        XCTAssertNil(model.currentSourceURL)
+        XCTAssertEqual(model.sourcePathForActions, path)
+        XCTAssertEqual(model.suggestedPDFFilename, "Stored Name.v3.pdf")
+    }
+
     func testSaveCurrentMarkdownWritesUTF8CopyWithoutChangingSource() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -200,6 +234,106 @@ final class ReaderModelTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: targetURL), Data(body.utf8))
         XCTAssertEqual(model.currentSourceURL, originalSourceURL)
         XCTAssertEqual(model.title, "source")
+    }
+
+    func testEditorDefaultsToBuiltInAndHonorsConfiguredAppOnlyForFiles() throws {
+        let url = try writeSource("report.md", "# Original")
+        let dir = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = makeModel()
+        model.settings = SettingsStore(directory: dir)
+        model.open(url)
+        XCTAssertTrue(model.canEdit)
+        XCTAssertNil(model.externalEditor)
+        model.settings?.settings.editorCommand = "  "
+        XCTAssertNil(model.externalEditor)
+        model.settings?.settings.editorCommand = "Example Editor"
+        XCTAssertEqual(model.externalEditor, "Example Editor")
+        model.navigatedAway = true
+        XCTAssertFalse(model.canEdit)
+        model.navigatedAway = false
+        model.loadSample()
+        XCTAssertTrue(model.canEdit)
+        XCTAssertNil(model.externalEditor)
+    }
+
+    func testEditWritesUTF8AndRefreshesReadingViewAndCacheInPlace() throws {
+        let (repo, session) = try makeRepo()
+        let model = makeModel(repository: repo, session: session)
+        let url = try writeSource("draft.md", "# Original")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        model.open(url)
+        model.zoomIn()
+        let id = try XCTUnwrap(model.currentDocID)
+        let draft = model.makeDraft()
+        XCTAssertEqual(draft.original, "# Original")
+        XCTAssertEqual(draft.sourceURL, url)
+        let changed = "# 新标题\n\n- [x] \"quote\" -- code\n"
+        try model.saveEdit(changed, draft: draft, to: url)
+        XCTAssertEqual(try Data(contentsOf: url), Data(changed.utf8))
+        XCTAssertEqual(model.markdown, changed)
+        XCTAssertEqual(model.currentDocID, id)
+        XCTAssertEqual(model.currentSourceURL, url)
+        XCTAssertEqual(model.zoom, 1.1)
+        XCTAssertEqual(repo.loadContent(id: id), changed)
+        XCTAssertEqual(repo.all().count, 1)
+        XCTAssertEqual(session.lastDocID, id)
+    }
+
+    func testEditingEqualContentDoesNotWriteToTheOtherSourceOrItsCache() throws {
+        let (repo, session) = try makeRepo()
+        let model = makeModel(repository: repo, session: session)
+        let first = try writeSource("first.md", "shared")
+        let second = try writeSource("second.md", "shared")
+        defer {
+            try? FileManager.default.removeItem(at: first.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: second.deletingLastPathComponent())
+        }
+        model.open(first)
+        let firstID = try XCTUnwrap(model.currentDocID)
+        model.open(second)
+        try model.saveEdit("second only", draft: model.makeDraft(), to: second)
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "shared")
+        XCTAssertEqual(repo.loadContent(id: firstID), "shared")
+        XCTAssertNotEqual(model.currentDocID, firstID)
+        XCTAssertEqual(model.currentSourceURL, second)
+        XCTAssertEqual(model.markdown, "second only")
+    }
+
+    func testAutoReloadCannotOverwriteDraftOrLoseExternalChangesOnSave() throws {
+        let url = try writeSource("report.md", "# Initial")
+        let directory = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = makeModel()
+        model.open(url)
+        let draft = model.makeDraft()
+        try "# External".write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertTrue(model.reloadCurrentSource())
+        XCTAssertEqual(draft.original, "# Initial")
+        XCTAssertThrowsError(try model.saveEdit("# Local", draft: draft, to: url)) {
+            XCTAssertTrue($0 is MarkdownDraft.Conflict)
+        }
+        XCTAssertEqual(model.markdown, "# External")
+        let copy = directory.appendingPathComponent("copy.md")
+        try model.saveEdit("# Local", draft: draft, to: copy)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# External")
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "# Local")
+        XCTAssertEqual(model.currentSourceURL, copy)
+    }
+
+    func testEditingCachedTextCreatesAFileWithoutMutatingTheOriginal() throws {
+        let (repo, session) = try makeRepo()
+        let model = makeModel(repository: repo, session: session)
+        model.openText("# Note", named: "note.md")
+        let originalID = try XCTUnwrap(model.currentDocID)
+        let draft = model.makeDraft()
+        XCTAssertNil(draft.sourceURL)
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".md")
+        defer { try? FileManager.default.removeItem(at: target) }
+        try model.saveEdit("# New", draft: draft, to: target)
+        XCTAssertEqual(repo.loadContent(id: originalID), "# Note")
+        XCTAssertEqual(model.currentSourceURL, target)
+        XCTAssertEqual(model.markdown, "# New")
     }
 
     func testResolveDarkPerDocOverrideWins() {

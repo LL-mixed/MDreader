@@ -134,14 +134,14 @@ final class DocumentSearchTests: XCTestCase {
     }
 
     func testLaunchSearchIsConsumedByOnlyOneRestoredWindow() {
-        let command = DocumentSearchCommand(keyword: "needle", fileURL: URL(fileURLWithPath: "/tmp/doc.md"))
-        let launch = DocumentSearchLaunch(command)
+        let command = DocumentOpenCommand(action: .find("needle"), fileURL: URL(fileURLWithPath: "/tmp/doc.md"))
+        let launch = DocumentLaunch(command)
         XCTAssertEqual(launch.claim(), command)
         XCTAssertNil(launch.claim())
     }
 
     func testCLITargetIsActivatedOnceAfterSystemWindowRestoration() async {
-        let launch = DocumentSearchLaunch(nil)
+        let launch = DocumentLaunch(nil)
         let window = RecordingWindow()
         let activated = expectation(description: "CLI search window activated")
         window.onActivate = { activated.fulfill() }
@@ -161,14 +161,22 @@ final class DocumentSearchTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("报告 one.md")
         try "# 关键词".write(to: url, atomically: true, encoding: .utf8)
-        let command = try DocumentSearchCommand.parse(
+        let command = try DocumentOpenCommand.parse(
             arguments: ["--find", "关键词", "报告 one.md"], currentDirectory: directory.path
         )
-        XCTAssertEqual(command?.keyword, "关键词")
+        XCTAssertEqual(command?.action, .find("关键词"))
         XCTAssertEqual(command?.fileURL.path, url.path)
-        XCTAssertThrowsError(try DocumentSearchCommand.parse(arguments: ["--find", "keyword"]))
-        XCTAssertThrowsError(try DocumentSearchCommand.parse(arguments: ["--find", "", url.path]))
-        XCTAssertThrowsError(try DocumentSearchCommand.parse(arguments: ["--find", "x", "/missing.md"]))
-        XCTAssertNil(try DocumentSearchCommand.parse(arguments: ["--copy-path", url.path]))
+        XCTAssertThrowsError(try DocumentOpenCommand.parse(arguments: ["--find", "keyword"]))
+        XCTAssertThrowsError(try DocumentOpenCommand.parse(arguments: ["--find", "", url.path]))
+        XCTAssertThrowsError(try DocumentOpenCommand.parse(arguments: ["--find", "x", "/missing.md"]))
+        XCTAssertNil(try DocumentOpenCommand.parse(arguments: ["--copy-path", url.path]))
+        let edit = try DocumentOpenCommand.parse(
+            arguments: ["--edit", "报告 one.md"], currentDirectory: directory.path
+        )
+        XCTAssertEqual(edit?.action, .edit)
+        XCTAssertEqual(edit?.fileURL.path, url.path)
+        XCTAssertThrowsError(try DocumentOpenCommand.parse(arguments: ["--edit"]))
+        XCTAssertThrowsError(try DocumentOpenCommand.parse(arguments: ["--edit", "a.md", "b.md"]))
+        XCTAssertThrowsError(try DocumentOpenCommand.parse(arguments: ["--edit", "/missing.md"]))
     }
 }

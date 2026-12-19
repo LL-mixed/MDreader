@@ -2,14 +2,14 @@ import Foundation
 import AppKit
 
 /// A launch command belongs to one window, including when macOS restores several scenes.
-final class DocumentSearchLaunch {
-    private var command: DocumentSearchCommand?
+final class DocumentLaunch {
+    private var command: DocumentOpenCommand?
     private weak var window: NSWindow?
     private var restorationFinished = false
     private var didActivate = false
     private var observer: NSObjectProtocol?
 
-    init(_ command: DocumentSearchCommand?) {
+    init(_ command: DocumentOpenCommand?) {
         self.command = command
         observer = NotificationCenter.default.addObserver(
             forName: NSApplication.didFinishRestoringWindowsNotification,
@@ -24,7 +24,7 @@ final class DocumentSearchLaunch {
         if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
-    func claim() -> DocumentSearchCommand? {
+    func claim() -> DocumentOpenCommand? {
         defer { command = nil }
         return command
     }
@@ -41,17 +41,24 @@ final class DocumentSearchLaunch {
     }
 }
 
-struct DocumentSearchCommand: Equatable {
-    let keyword: String
+struct DocumentOpenCommand: Equatable {
+    enum Action: Equatable {
+        case find(String)
+        case edit
+    }
+
+    let action: Action
     let fileURL: URL
 
     enum CommandError: LocalizedError {
-        case usage
+        case findUsage
+        case editUsage
         case unreadable(String)
 
         var errorDescription: String? {
             switch self {
-            case .usage: return "用法：MDreader --find KEYWORD PATH（关键词不能为空）"
+            case .findUsage: return "用法：MDreader --find KEYWORD PATH（关键词不能为空）"
+            case .editUsage: return "用法：MDreader --edit PATH"
             case .unreadable(let path): return "无法读取 Markdown 文件：\n\(path)"
             }
         }
@@ -60,17 +67,29 @@ struct DocumentSearchCommand: Equatable {
     static func parse(
         arguments: [String],
         currentDirectory: String = FileManager.default.currentDirectoryPath
-    ) throws -> DocumentSearchCommand? {
-        guard arguments.first == "--find" else { return nil }
-        guard arguments.count == 3, !arguments[1].isEmpty, !arguments[2].isEmpty else {
-            throw CommandError.usage
+    ) throws -> DocumentOpenCommand? {
+        let action: Action
+        let path: String
+        switch arguments.first {
+        case "--find":
+            guard arguments.count == 3, !arguments[1].isEmpty, !arguments[2].isEmpty else {
+                throw CommandError.findUsage
+            }
+            action = .find(arguments[1])
+            path = arguments[2]
+        case "--edit":
+            guard arguments.count == 2, !arguments[1].isEmpty else { throw CommandError.editUsage }
+            action = .edit
+            path = arguments[1]
+        default:
+            return nil
         }
         let base = URL(fileURLWithPath: currentDirectory, isDirectory: true)
-        let url = URL(fileURLWithPath: arguments[2], relativeTo: base).standardizedFileURL
+        let url = URL(fileURLWithPath: path, relativeTo: base).standardizedFileURL
         guard ReaderModel.isMarkdownURL(url),
               (try? String(contentsOf: url, encoding: .utf8)) != nil else {
             throw CommandError.unreadable(url.path)
         }
-        return DocumentSearchCommand(keyword: arguments[1], fileURL: url)
+        return DocumentOpenCommand(action: action, fileURL: url)
     }
 }

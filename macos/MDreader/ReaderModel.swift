@@ -38,12 +38,16 @@ final class ReaderModel: ObservableObject {
     @Published var activeHeadingIndex: Int? = nil
     @Published var scrollRequest: OutlineNavigationRequest? = nil
     @Published var zoom: Double = 1.0
-    @Published var currentSourceURL: URL? = nil {
+    // Keep the path from this open, even if the cached file is gone. Equal content
+    // can share a library ID across distinct paths, including a pathless text drop.
+    @Published private var source: (url: URL?, available: Bool) = (nil, false) {
         willSet {
-            // Tear down any watcher bound to the previous source before swapping in
-            // a new one (or nil). The new watcher is rebuilt by the open paths.
-            if newValue?.path != currentSourceURL?.path { teardownWatcher() }
+            if !newValue.available || newValue.url?.path != source.url?.path { teardownWatcher() }
         }
+    }
+    var currentSourceURL: URL? { source.available ? source.url : nil }
+    var sourcePathForActions: String? {
+        navigatedAway ? nil : source.url?.path
     }
     @Published var exportRequest: Int = 0
     @Published var returnRequest: Int = 0
@@ -87,7 +91,7 @@ final class ReaderModel: ObservableObject {
         title = "MDreader"
         currentDocID = nil
         sessionStore?.setDocument(nil, for: windowSessionID)
-        currentSourceURL = nil // willSet tears down the watcher
+        source = (nil, false)
         scrollRequest = nil
         restoreZoom()
         restoreTheme()
@@ -103,9 +107,11 @@ final class ReaderModel: ObservableObject {
         return docs.filter { $0.title.lowercased().contains(q) }
     }
 
-    func open(_ url: URL) {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+    @discardableResult
+    func open(_ url: URL) -> Bool {
+        guard url.isFileURL, let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
         applyText(text, named: url.lastPathComponent, sourceURI: url.path, sourceURL: url)
+        return true
     }
 
     func openText(_ text: String, named: String, sourceURI: String? = nil) {
@@ -133,10 +139,7 @@ final class ReaderModel: ObservableObject {
         let cachedID = repository?.cache(title: title, markdown: text, sourceURI: sourceURI)
         currentDocID = cachedID
         sessionStore?.setDocument(cachedID, for: windowSessionID)
-        // Set the URL only after currentDocID is known, so a watcher built from it
-        // can resolve the cache UUID. The willSet on currentSourceURL tears down
-        // the previous watcher; rebuildWatcherIfNeeded() arms the new one.
-        currentSourceURL = sourceURL
+        source = (sourceURL?.standardizedFileURL ?? LibraryPathActions.sourceURL(for: sourceURI), sourceURL != nil)
         refreshDocs()
         scrollRequest = nil
         restoreZoom()
@@ -151,9 +154,8 @@ final class ReaderModel: ObservableObject {
         title = doc.title
         selectedDocID = doc.id
         currentDocID = doc.id
-        currentSourceURL = doc.sourceURI.flatMap {
-            FileManager.default.fileExists(atPath: $0) ? URL(fileURLWithPath: $0) : nil
-        }
+        let url = LibraryPathActions.sourceURL(for: doc.sourceURI)
+        source = (url, url.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
         scrollRequest = nil
         restoreZoom()
         restoreTheme()
@@ -188,7 +190,7 @@ final class ReaderModel: ObservableObject {
         if currentDocID == id {
             currentDocID = nil
             sessionStore?.setDocument(nil, for: windowSessionID)
-            currentSourceURL = nil // willSet tears down the watcher
+            source = (nil, false)
         }
         refreshDocs()
     }
@@ -215,6 +217,16 @@ final class ReaderModel: ObservableObject {
         exportRequest += 1
     }
 
+    var suggestedPDFFilename: String {
+        Self.pdfFilename(sourceURL: source.url, title: title)
+    }
+
+    static func pdfFilename(sourceURL: URL?, title: String) -> String {
+        let base = sourceURL?.deletingPathExtension().lastPathComponent
+            ?? (markdownFilename(for: title) as NSString).deletingPathExtension
+        return base + ".pdf"
+    }
+
     var suggestedMarkdownFilename: String {
         Self.markdownFilename(for: title)
     }
@@ -237,18 +249,34 @@ final class ReaderModel: ObservableObject {
         returnRequest += 1
     }
 
-    func editCurrent() {
-        guard let url = currentSourceURL,
-              let cmd = settings?.settings.editorCommand,
-              !cmd.isEmpty else { return }
-        let process = Process()
-        process.launchPath = "/bin/sh"
-        process.arguments = ["-c", "open -a \"\(cmd)\" \"\(url.path)\""]
-        try? process.run()
+    var externalEditor: String? {
+        guard currentSourceURL != nil, let name = settings?.settings.editorCommand
+            .trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        return name
     }
 
-    var canEdit: Bool {
-        currentSourceURL != nil && !(settings?.settings.editorCommand.isEmpty ?? true)
+    var canEdit: Bool { !navigatedAway }
+
+    func makeDraft() -> MarkdownDraft {
+        MarkdownDraft(
+            documentID: currentDocID, sourceURL: currentSourceURL,
+            filename: currentSourceURL?.lastPathComponent ?? suggestedMarkdownFilename,
+            original: markdown
+        )
+    }
+
+    func saveEdit(_ text: String, draft: MarkdownDraft, to url: URL) throws {
+        try draft.write(text, to: url)
+        // A Finder open can change the reader underneath the editor sheet.
+        guard currentDocID == draft.documentID, currentSourceURL == draft.sourceURL else { return }
+        let cached = docs.first { $0.id == currentDocID }
+        if currentSourceURL == url,
+           LibraryPathActions.displayPath(for: cached?.sourceURI) == url.path {
+            reloadCurrentSource()
+        } else {
+            // A saved copy or an equal-content file with a different source needs its own entry.
+            open(url)
+        }
     }
 
     // MARK: - Source change tracking

@@ -9,7 +9,7 @@ struct MDreaderApp: App {
     let zoomStore: ZoomStore
     let themeStore: ThemeStore
     let sessionStore: SessionStore
-    let initialSearch: DocumentSearchLaunch
+    let launch: DocumentLaunch
 
     init() {
         do {
@@ -18,7 +18,7 @@ struct MDreaderApp: App {
             ) {
                 statistics.run()
             }
-            initialSearch = DocumentSearchLaunch(try DocumentSearchCommand.parse(
+            launch = DocumentLaunch(try DocumentOpenCommand.parse(
                 arguments: Array(CommandLine.arguments.dropFirst())
             ))
         } catch {
@@ -28,7 +28,10 @@ struct MDreaderApp: App {
         if let command = LibraryPathCommand.parse(
             arguments: Array(CommandLine.arguments.dropFirst())
         ) {
-            Darwin.exit(command.run())
+            // Keep the CLI alive for the workspace reply without opening a reader window.
+            Task { @MainActor in Darwin.exit(await command.run()) }
+            RunLoop.main.run()
+            Darwin.exit(1)
         }
 
         let container: ModelContainer
@@ -47,7 +50,7 @@ struct MDreaderApp: App {
 
     var body: some Scene {
         WindowGroup(for: UUID.self) { $docID in
-            ContentView(initialDocID: docID, initialSearch: initialSearch)
+            ContentView(initialDocID: docID, launch: launch)
                 .environmentObject(settingsStore)
                 .environment(\.mdRepository, repository)
                 .environment(\.mdZoomStore, zoomStore)

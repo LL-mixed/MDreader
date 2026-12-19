@@ -1,6 +1,6 @@
 # MDreader
 
-只读的 Markdown 阅读器，把 `.md` 文件渲染成排版精良的阅读界面，并注册为系统级 `.md` 文件打开者——在微信、文件管理器、Finder、GNOME 文件等处点开 `.md` 时可选择本应用打开。打开过的文件自动缓存到应用私有空间，可按日期/标题浏览、搜索、收藏、删除。
+跨平台 Markdown 阅读器，把 `.md` 文件渲染成排版精良的阅读界面，并注册为系统级 `.md` 文件打开者——在微信、文件管理器、Finder、GNOME 文件等处点开 `.md` 时可选择本应用打开。打开过的文件自动缓存到应用私有空间，可按日期/标题浏览、搜索、收藏、删除。macOS 还支持基础纯文本编辑。
 
 同一套渲染资源（marked + highlight.js + KaTeX + Mermaid + 自研 GitHub 风格 CSS），四个原生壳：
 
@@ -60,6 +60,23 @@ xcodebuild -project MDreader.xcodeproj -scheme MDreader \
 ```
 
 需要 `brew install xcodegen`，最低 macOS 14。`.md` UTI 在 `Info.plist` 声明，Finder「打开方式」、双击、拖拽均可。
+
+右上角工具栏的「复制绝对路径」会把当前标签页的源文件路径写入剪贴板。
+「在 iTerm2 中打开所在目录」会新建一个终端会话，工作目录为该文件的父目录。
+查看没有源路径的缓存副本、内置样例或外部网页时，两项均不可用。
+
+点「编辑」可修改 Markdown 原文，按 `⌘S` 保存并返回阅读页。设置了外部编辑器时优先用它打开源文件。
+没有源文件的内容会提示另存为。若编辑期间源文件发生变化，可以将草稿另存为其他文件。
+导出 PDF 时默认沿用源文件名，例如 `报告.v2.md` 导出为 `报告.v2.pdf`。
+
+以下命令分别复制绝对路径、打开 iTerm2、直接进入内置编辑器和预览 PDF 默认文件名。
+
+```bash
+/Applications/MDreader.app/Contents/MacOS/MDreader --copy-path ./docs/report.md
+/Applications/MDreader.app/Contents/MacOS/MDreader --open-iterm ./docs/report.md
+/Applications/MDreader.app/Contents/MacOS/MDreader --edit ./docs/report.md
+/Applications/MDreader.app/Contents/MacOS/MDreader --pdf-name ./docs/report.md
+```
 
 命令行查询文档统计（输出 JSON，使用与阅读窗口相同的渲染器）：
 

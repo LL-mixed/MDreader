@@ -9,7 +9,7 @@ struct SettingsView: View {
                 TextField("应用名称",
                           text: $settings.settings.editorCommand,
                           prompt: Text("例如：Typora、Visual Studio Code"))
-                Text("用 macOS「打开方式」语义调用该应用打开当前文件（等价于 open -a <应用名> <文件>）。")
+                Text("留空时使用内置纯文本编辑器。填写应用名称后，点「编辑」将用该应用打开源文件。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

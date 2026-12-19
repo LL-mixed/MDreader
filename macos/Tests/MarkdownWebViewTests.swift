@@ -56,6 +56,20 @@ final class MarkdownWebViewTests: XCTestCase {
         }
     }
 
+    func testFinderDropKeepsMarkdownURLAndRejectsOtherTypes() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let file = URL(fileURLWithPath: "/tmp/示例 #1.md")
+        pasteboard.setString(file.absoluteString, forType: .fileURL)
+        XCTAssertEqual(ZoomWebView.droppedMarkdown(in: pasteboard), file)
+        pasteboard.clearContents()
+        pasteboard.setString("https://example.org/note.md", forType: .fileURL)
+        XCTAssertNil(ZoomWebView.droppedMarkdown(in: pasteboard))
+        pasteboard.clearContents()
+        pasteboard.setString("file:///tmp/image.png", forType: .fileURL)
+        XCTAssertNil(ZoomWebView.droppedMarkdown(in: pasteboard))
+    }
+
     func testRendererReloadReinjectsLatestMarkdownEveryTime() throws {
         let rendererURL = MarkdownWebView.Coordinator.rendererURL
         let webView = RecordingWebView(reportedURL: rendererURL)

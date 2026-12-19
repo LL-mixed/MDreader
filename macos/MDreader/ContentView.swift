@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import UniformTypeIdentifiers
 
 private struct ContentErrorAlert: Identifiable {
     let id = UUID()
@@ -10,7 +9,7 @@ private struct ContentErrorAlert: Identifiable {
 
 struct ContentView: View {
     let initialDocID: UUID?
-    var initialSearch: DocumentSearchLaunch? = nil
+    var launch: DocumentLaunch? = nil
     @Environment(\.mdRepository) private var repository
     @Environment(\.mdZoomStore) private var zoomStore
     @Environment(\.mdThemeStore) private var themeStore
@@ -23,8 +22,10 @@ struct ContentView: View {
     @State private var restoreTabIDs: [UUID] = []
     @State private var didRestoreTabs = false
     @State private var errorAlert: ContentErrorAlert?
+    @State private var copyConfirmation: UUID?
     @State private var didInitialize = false
-    @State private var ownsSearchLaunch = false
+    @State private var ownsLaunch = false
+    @State private var draft: MarkdownDraft?
 
     var body: some View {
         NavigationSplitView {
@@ -38,9 +39,11 @@ struct ContentView: View {
                     zoom: model.zoom,
                     scrollRequest: model.scrollRequest,
                     exportRequest: model.exportRequest,
+                    pdfFilename: model.suggestedPDFFilename,
                     returnRequest: model.returnRequest,
                     search: search,
                     statistics: model.statistics,
+                    onDropFile: { openDocument($0) },
                     onDropText: { model.openText($0, named: $1) },
                     onOutline: { model.outline = $0 },
                     onActiveHeading: { model.activeHeadingIndex = $0 },
@@ -106,10 +109,12 @@ struct ContentView: View {
                     Button { model.exportPDF() } label: {
                         Label("导出 PDF", systemImage: "doc.richtext")
                     }
-                    Button { model.editCurrent() } label: {
+                    Button { editDocument() } label: {
                         Label("编辑", systemImage: "pencil")
                     }
                     .disabled(!model.canEdit)
+                    .help(model.externalEditor.map { "用 \($0) 编辑" } ?? "编辑 Markdown 原文")
+                    sourcePathButtons
 
                     Divider()
 
@@ -123,7 +128,7 @@ struct ContentView: View {
         // sync with the body — pinned docs recolor the whole window, not just the WebView.
         .preferredColorScheme(model.isDark ? .dark : .light)
         .environmentObject(model)
-        .focusedSceneValue(\.documentSearch, model.navigatedAway ? nil : search)
+        .focusedSceneValue(\.documentSearch, model.navigatedAway || draft != nil ? nil : search)
         .background {
             DocumentWindowProbe { window in
                 model.documentWindow = window
@@ -134,7 +139,7 @@ struct ContentView: View {
                     onActivate: { sessionStore?.selectWindow(model.windowSessionID) }
                 )
                 restoreTabsIfReady()
-                if ownsSearchLaunch { initialSearch?.attach(to: window) }
+                if ownsLaunch { launch?.attach(to: window) }
             }
         }
         .onAppear {
@@ -147,14 +152,19 @@ struct ContentView: View {
             model.settings = settingsStore
             model.systemDark = (systemColorScheme == .dark)
             model.refreshDocs()
-            if let initialSearch = initialSearch?.claim() {
-                ownsSearchLaunch = true
-                if let window = model.documentWindow { self.initialSearch?.attach(to: window) }
+            if let command = launch?.claim() {
+                ownsLaunch = true
+                if let window = model.documentWindow { launch?.attach(to: window) }
                 // The explicit CLI document takes precedence over our saved-session plan.
                 _ = sessionStore?.claimRestorePlan(validDocumentIDs: Set(model.docs.map(\.id)))
-                model.open(initialSearch.fileURL)
-                search.query = initialSearch.keyword
-                search.show()
+                guard openDocument(command.fileURL) else { return }
+                switch command.action {
+                case .find(let keyword):
+                    search.query = keyword
+                    search.show()
+                case .edit:
+                    draft = model.makeDraft()
+                }
             } else if let id = initialDocID, let doc = model.docs.first(where: { $0.id == id }) {
                 model.openCached(doc)
             } else if initialDocID == nil {
@@ -175,7 +185,12 @@ struct ContentView: View {
         .onChange(of: settingsStore.settings.themePref) { _, _ in
             model.reapplyThemeIfUnpinned()
         }
-        .onOpenURL { url in model.open(url) }
+        .onOpenURL { url in openDocument(url) }
+        .sheet(item: $draft) { document in
+            MarkdownEditor(draft: document) { text, url in
+                try model.saveEdit(text, draft: document, to: url)
+            }
+        }
         .alert(item: $errorAlert) { error in
             Alert(
                 title: Text(error.title),
@@ -185,14 +200,76 @@ struct ContentView: View {
         }
     }
 
+    @discardableResult
+    private func openDocument(_ url: URL) -> Bool {
+        guard model.open(url) else {
+            errorAlert = ContentErrorAlert(title: "无法读取 Markdown", message: url.path)
+            return false
+        }
+        return true
+    }
+
+    private func editDocument() {
+        guard let editor = model.externalEditor, let url = model.currentSourceURL else {
+            draft = model.makeDraft()
+            return
+        }
+        do {
+            try Process.run(URL(fileURLWithPath: "/usr/bin/open"), arguments: ["-a", editor, url.path]) {
+                process in
+                guard process.terminationStatus != 0 else { return }
+                DispatchQueue.main.async {
+                    errorAlert = ContentErrorAlert(
+                        title: "无法用 \(editor) 打开文件",
+                        message: "请检查设置中的应用名称，或留空以使用内置编辑器。\n\(url.path)"
+                    )
+                }
+            }
+        } catch {
+            errorAlert = ContentErrorAlert(title: "无法启动编辑器", message: error.localizedDescription)
+        }
+    }
+
+    @ViewBuilder
+    private var sourcePathButtons: some View {
+        let path = model.sourcePathForActions
+        let unavailable = model.navigatedAway ? "请先返回文档" : "当前文档没有源文件路径"
+        Button {
+            switch LibraryPathActions.copyPath(for: path) {
+            case .success:
+                copyConfirmation = UUID()
+            case .failure(let error):
+                errorAlert = ContentErrorAlert(title: "无法复制路径", message: error.localizedDescription)
+            }
+        } label: {
+            Label("复制绝对路径", systemImage: copyConfirmation == nil ? "doc.on.doc" : "checkmark")
+        }
+        .disabled(path == nil)
+        .help(path.map { "复制绝对路径\n\($0)" } ?? unavailable)
+        .onChange(of: path) { copyConfirmation = nil }
+        .task(id: copyConfirmation) {
+            guard copyConfirmation != nil else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { copyConfirmation = nil }
+        }
+
+        Button {
+            Task {
+                if case .failure(let error) = await LibraryPathActions.openInITerm(for: path) {
+                    errorAlert = ContentErrorAlert(
+                        title: "无法打开 iTerm2", message: error.localizedDescription
+                    )
+                }
+            }
+        } label: {
+            Label("在 iTerm2 中打开所在目录", systemImage: "terminal")
+        }
+        .disabled(path == nil)
+        .help(path.map { "在 iTerm2 中打开所在目录\n\(($0 as NSString).deletingLastPathComponent)" } ?? unavailable)
+    }
+
     private func presentSaveAsPanel() {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [
-            UTType(exportedAs: "com.mdreader.markdown", conformingTo: .plainText)
-        ]
-        panel.canCreateDirectories = true
-        panel.isExtensionHidden = false
-        panel.nameFieldStringValue = model.suggestedMarkdownFilename
+        let panel = NSSavePanel.markdown(filename: model.suggestedMarkdownFilename)
         panel.message = "将当前显示的 Markdown 原文保存为副本"
 
         let completion: (NSApplication.ModalResponse) -> Void = { response in

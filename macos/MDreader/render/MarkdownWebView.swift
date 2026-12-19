@@ -5,6 +5,25 @@ import UniformTypeIdentifiers
 
 final class ZoomWebView: WKWebView {
     var onCommandScroll: ((CGFloat) -> Void)?
+    var onDropFile: ((URL) -> Void)?
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        // Finder supplies the full URL here. The DOM File API only exposes a basename.
+        guard MarkdownWebView.Coordinator.isRendererURL(url), let onDropFile,
+              let file = Self.droppedMarkdown(in: sender.draggingPasteboard) else {
+            return super.performDragOperation(sender)
+        }
+        super.draggingExited(sender)
+        onDropFile(file)
+        return true
+    }
+
+    static func droppedMarkdown(in pasteboard: NSPasteboard) -> URL? {
+        guard let value = pasteboard.string(forType: .fileURL),
+              let file = URL(string: value), file.isFileURL,
+              ReaderModel.isMarkdownURL(file) else { return nil }
+        return file
+    }
 
     override func scrollWheel(with event: NSEvent) {
         if event.modifierFlags.contains(.command), event.deltaY != 0 {
@@ -22,9 +41,11 @@ struct MarkdownWebView: NSViewRepresentable {
     var zoom: Double = 1.0
     var scrollRequest: OutlineNavigationRequest? = nil
     var exportRequest: Int = 0
+    var pdfFilename: String
     var returnRequest: Int = 0
     var search: DocumentSearch? = nil
     var statistics: DocumentStatistics? = nil
+    var onDropFile: ((URL) -> Void)? = nil
     var onDropText: ((String, String) -> Void)? = nil
     var onOutline: (([OutlineItem]) -> Void)? = nil
     var onActiveHeading: ((Int) -> Void)? = nil
@@ -67,6 +88,7 @@ struct MarkdownWebView: NSViewRepresentable {
             forMainFrameOnly: true
         ))
         let webView = ZoomWebView(frame: .zero, configuration: config)
+        webView.onDropFile = onDropFile
         webView.onCommandScroll = onCommandScroll
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
@@ -85,6 +107,7 @@ struct MarkdownWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: ZoomWebView, context: Context) {
+        webView.onDropFile = onDropFile
         let coord = context.coordinator
         coord.markdown = markdown
         coord.isDark = isDark
@@ -113,7 +136,7 @@ struct MarkdownWebView: NSViewRepresentable {
 
         if exportRequest != coord.lastExportRequest {
             coord.lastExportRequest = exportRequest
-            Self.exportPDF(webView)
+            Self.exportPDF(webView, filename: pdfFilename)
         }
 
         if returnRequest != coord.lastReturnRequest {
@@ -124,7 +147,7 @@ struct MarkdownWebView: NSViewRepresentable {
         coord.renderIfNeeded(in: webView)
     }
 
-    static func exportPDF(_ webView: WKWebView) {
+    static func exportPDF(_ webView: WKWebView, filename: String) {
         webView.evaluateJavaScript(pdfOutlineSnapshotScript()) { value, _ in
             let snapshot = (value as? String).flatMap(PDFOutlineSnapshot.decode(json:))
             DispatchQueue.main.async {
@@ -138,7 +161,7 @@ struct MarkdownWebView: NSViewRepresentable {
                         )
                         let panel = NSSavePanel()
                         panel.allowedContentTypes = [UTType.pdf]
-                        panel.nameFieldStringValue = "MDreader.pdf"
+                        panel.nameFieldStringValue = filename
                         guard panel.runModal() == .OK, let url = panel.url else { return }
                         try? outlinedData.write(to: url)
                     }

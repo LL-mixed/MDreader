@@ -10,30 +10,30 @@ struct LibraryPathCommandResult: Equatable {
 enum LibraryPathCommand: Equatable {
     case copyPath(String)
     case openLocation(String)
+    case openITerm(String)
+    case pdfName(String)
     case help
     case invalid(String)
 
     static let usage = """
     Usage:
       MDreader --find KEYWORD PATH
+      MDreader --edit PATH
       MDreader --stats PATH [--viewport WIDTHxHEIGHT] [--zoom FACTOR]
       MDreader --copy-path PATH
       MDreader --open-location PATH
+      MDreader --open-iterm PATH
+      MDreader --pdf-name PATH
     """
 
     static func parse(arguments: [String]) -> LibraryPathCommand? {
         guard let option = arguments.first else { return nil }
+        let action: (String) -> LibraryPathCommand
         switch option {
-        case "--copy-path":
-            guard arguments.count == 2 else {
-                return .invalid("--copy-path requires exactly one PATH")
-            }
-            return .copyPath(arguments[1])
-        case "--open-location":
-            guard arguments.count == 2 else {
-                return .invalid("--open-location requires exactly one PATH")
-            }
-            return .openLocation(arguments[1])
+        case "--copy-path": action = Self.copyPath
+        case "--open-location": action = Self.openLocation
+        case "--open-iterm": action = Self.openITerm
+        case "--pdf-name": action = Self.pdfName
         case "--help", "-h":
             guard arguments.count == 1 else {
                 return .invalid("--help does not accept additional arguments")
@@ -42,14 +42,20 @@ enum LibraryPathCommand: Equatable {
         default:
             return nil
         }
+        guard arguments.count == 2 else {
+            return .invalid("\(option) requires exactly one PATH")
+        }
+        return action(arguments[1])
     }
 
+    @MainActor
     func execute(
         currentDirectory: String,
         writePath: (String) -> Bool,
         fileExists: (String) -> Bool,
-        reveal: ([URL]) -> Void
-    ) -> LibraryPathCommandResult {
+        reveal: ([URL]) -> Void,
+        launchITerm: (URL) async throws -> Void = LibraryPathActions.launchITerm
+    ) async -> LibraryPathCommandResult {
         switch self {
         case .copyPath(let argument):
             guard let path = Self.absolutePath(argument, currentDirectory: currentDirectory) else {
@@ -71,6 +77,23 @@ enum LibraryPathCommand: Equatable {
                 ),
                 success: { $0.path }
             )
+        case .openITerm(let argument):
+            guard let path = Self.absolutePath(argument, currentDirectory: currentDirectory) else {
+                return Self.invalidPathResult(argument)
+            }
+            return Self.result(
+                from: await LibraryPathActions.openInITerm(for: path, launch: launchITerm),
+                success: { $0.path }
+            )
+        case .pdfName(let argument):
+            guard let path = Self.absolutePath(argument, currentDirectory: currentDirectory) else {
+                return Self.invalidPathResult(argument)
+            }
+            return LibraryPathCommandResult(
+                exitCode: 0,
+                output: ReaderModel.pdfFilename(sourceURL: URL(fileURLWithPath: path), title: ""),
+                writesToStandardError: false
+            )
         case .help:
             return LibraryPathCommandResult(
                 exitCode: 0,
@@ -86,8 +109,9 @@ enum LibraryPathCommand: Equatable {
         }
     }
 
-    func run() -> Int32 {
-        let result = execute(
+    @MainActor
+    func run() async -> Int32 {
+        let result = await execute(
             currentDirectory: FileManager.default.currentDirectoryPath,
             writePath: { path in
                 let pasteboard = NSPasteboard.general

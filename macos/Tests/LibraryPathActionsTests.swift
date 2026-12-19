@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import MDreader
 
@@ -31,6 +32,15 @@ final class LibraryPathActionsTests: XCTestCase {
 
         XCTAssertEqual(try result.get(), "/missing/archive/report.md")
         XCTAssertEqual(copied, "/missing/archive/report.md")
+    }
+
+    func testCopyStoresAbsolutePathAsPlainTextOnThePasteboard() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let url = URL(fileURLWithPath: "/example/文档/../报告 #1.md")
+        let path = try LibraryPathActions.copyPath(for: url.absoluteString, to: board).get()
+        XCTAssertEqual(path, "/example/报告 #1.md")
+        XCTAssertEqual(board.string(forType: .string), path)
     }
 
     func testCopyPathReportsClipboardFailure() {
@@ -81,6 +91,12 @@ final class LibraryPathActionsTests: XCTestCase {
             LibraryPathCommand.parse(arguments: ["--open-location", "/tmp/report.md"]),
             .openLocation("/tmp/report.md")
         )
+        XCTAssertEqual(LibraryPathCommand.parse(arguments: ["--open-iterm", "a.md"]), .openITerm("a.md"))
+        XCTAssertEqual(LibraryPathCommand.parse(arguments: ["--pdf-name", "a.md"]), .pdfName("a.md"))
+        XCTAssertEqual(
+            LibraryPathCommand.parse(arguments: ["--open-iterm", "a.md", "b.md"]),
+            .invalid("--open-iterm requires exactly one PATH")
+        )
         XCTAssertEqual(LibraryPathCommand.parse(arguments: ["--help"]), .help)
         XCTAssertEqual(
             LibraryPathCommand.parse(arguments: ["--copy-path"]),
@@ -89,9 +105,9 @@ final class LibraryPathActionsTests: XCTestCase {
         XCTAssertNil(LibraryPathCommand.parse(arguments: ["document.md"]))
     }
 
-    func testCopyCommandResolvesRelativePathAndWritesIt() {
+    func testCopyCommandResolvesRelativePathAndWritesIt() async {
         var copied: String?
-        let result = LibraryPathCommand.copyPath("docs/report.md").execute(
+        let result = await LibraryPathCommand.copyPath("docs/report.md").execute(
             currentDirectory: "/example/guide",
             writePath: {
                 copied = $0
@@ -107,8 +123,8 @@ final class LibraryPathActionsTests: XCTestCase {
         XCTAssertEqual(copied, result.output)
     }
 
-    func testOpenLocationCommandReturnsFailureForMissingFile() {
-        let result = LibraryPathCommand.openLocation("missing.md").execute(
+    func testOpenLocationCommandReturnsFailureForMissingFile() async {
+        let result = await LibraryPathCommand.openLocation("missing.md").execute(
             currentDirectory: "/tmp",
             writePath: { _ in false },
             fileExists: { _ in false },
@@ -118,5 +134,58 @@ final class LibraryPathActionsTests: XCTestCase {
         XCTAssertEqual(result.exitCode, 1)
         XCTAssertTrue(result.writesToStandardError)
         XCTAssertTrue(result.output.contains("/tmp/missing.md"))
+    }
+
+    func testPDFNameCommandKeepsMultipleDotsAndReplacesTheLastExtension() async {
+        let result = await LibraryPathCommand.pdfName("docs/Notes 1.2.markdown").execute(
+            currentDirectory: "/example",
+            writePath: { _ in false },
+            fileExists: { _ in false },
+            reveal: { _ in XCTFail("No UI expected") }
+        )
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertEqual(result.output, "Notes 1.2.pdf")
+    }
+
+    func testITermCommandOpensParentOfRelativeFileOnEveryInvocation() async throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = parent.appendingPathComponent("资料 'quote' #$() %", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        var launched: [URL] = []
+        let command = LibraryPathCommand.openITerm(directory.lastPathComponent + "/missing.md")
+        for _ in 0..<2 {
+            let result = await command.execute(
+                currentDirectory: parent.path,
+                writePath: { _ in XCTFail("Should not copy"); return false },
+                fileExists: { _ in false },
+                reveal: { _ in XCTFail("Should not reveal") },
+                launchITerm: { launched.append($0) }
+            )
+            XCTAssertEqual(result.exitCode, 0)
+            XCTAssertEqual(result.output, directory.path)
+        }
+        XCTAssertEqual(launched, [directory, directory])
+    }
+
+    func testITermRejectsUnavailableDirectoryBeforeLaunching() async {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let result = await LibraryPathActions.openInITerm(for: missing.appendingPathComponent("a.md").path) {
+            _ in XCTFail("Directory is missing")
+        }
+        XCTAssertEqual(result, .failure(.directoryUnavailable(missing.path)))
+    }
+
+    func testITermFailuresIncludeDirectoryAndReason() async {
+        let directory = FileManager.default.temporaryDirectory
+        let path = directory.appendingPathComponent("a.md").path
+        let result = await LibraryPathActions.openInITerm(for: path) { _ in
+            throw CocoaError(.fileReadNoPermission)
+        }
+        guard case .failure(.iTermLaunchFailed(let failedPath, let reason)) = result else {
+            return XCTFail("Expected launch failure")
+        }
+        XCTAssertEqual(failedPath, directory.path)
+        XCTAssertFalse(reason.isEmpty)
     }
 }
