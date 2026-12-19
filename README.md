@@ -50,6 +50,18 @@ mdreader.keyPassword=<密码>
 
 ## macOS
 
+在仓库根目录执行以下命令，即可编译、安装并启动本机最新版。首次使用需要 Xcode、XcodeGen（`brew install xcodegen`）、Node.js 和 `/Applications` 写权限。
+
+```bash
+make install-macos
+```
+
+命令先运行共享渲染器和 macOS 测试，再构建并校验 Release。安装时会请求已安装版和本仓库的运行实例正常退出，替换 `/Applications/MDreader.app` 并启动。首次安装也用同一条命令。若应用未能退出，请保存草稿、关闭对话框后重试。
+
+新版启动成功后，旧版移入废纸篓。若启动失败，安装器会尝试恢复并重新打开旧版。测试和构建日志分别在 `macos/build/install-test.log` 和 `macos/build/install-release.log`。本地安装保留 `macos/outputs/` 中的分发包。
+
+仅调试或运行单元测试时，可单独执行以下步骤。
+
 ```bash
 cd macos
 xcodegen generate

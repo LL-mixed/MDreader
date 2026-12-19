@@ -44,6 +44,7 @@
 ```
 MDreader/
 ├── AGENT.md                       # 本文件：项目约定
+├── Makefile                       # 仓库根目录命令，make install-macos 本地更新
 ├── android/                       # Android 工程（完整 Gradle，独立根）
 │   ├── settings.gradle.kts
 │   ├── build.gradle.kts
@@ -67,6 +68,7 @@ MDreader/
 │               └── java/com/mdreader/
 ├── macos/                         # macOS 工程（xcodegen 声明式）
 │   ├── project.yml                # 工程声明（唯一来源）
+│   ├── scripts/                   # build.sh 打包分发，MacInstaller.swift 负责本地安装与重启
 │   ├── MDreader.xcodeproj         # 生成物（gitignore）
 │   ├── MDreader/                  # Swift 源码
 │   │   ├── MDreaderApp.swift      # @main 入口
@@ -124,6 +126,8 @@ MDreader/
 **macOS**（在 `macos/` 下，需 `brew install xcodegen`）：
 
 版本号以 `macos/project.yml` 的 `MARKETING_VERSION` 和 `CURRENT_PROJECT_VERSION` 为唯一来源；生成的 Info.plist 必须分别通过 `$(MARKETING_VERSION)` 和 `$(CURRENT_PROJECT_VERSION)` 引用，禁止依赖 XcodeGen 默认版本或手改生成物。发布时递增构建号，并核对构建出的 `.app` 实际版本。
+
+本地编译、安装和重启统一在仓库根目录执行 `make install-macos`。先运行共享渲染器与 macOS 测试，构建 Release，校验暂存副本后正常退出已安装版及本仓库的运行实例。首次安装直接移入，更新时在 `/Applications` 同卷原子交换。验证新进程从安装路径启动后将旧版移入废纸篓。启动失败时恢复旧版，禁止强制退出、改写用户文档库或清空分发目录。安装测试使用临时目录和模拟的进程操作。构建日志与安装工具放在 `macos/build/`，可随构建缓存清理。
 
 ```
 xcodegen generate

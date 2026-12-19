@@ -67,6 +67,7 @@ targets:
     deploymentTarget: "14.0"
     sources:
       - path: Tests
+      - path: scripts/MacInstaller.swift
     dependencies:
       - target: MDreader
     settings:
