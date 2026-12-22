@@ -280,6 +280,45 @@ final class ReaderModelTests: XCTestCase {
         XCTAssertEqual(session.lastDocID, id)
     }
 
+    func testEditingUTF8BOMPreservesOneMarkerAndKeepsItOutOfTheCache() throws {
+        let (repo, session) = try makeRepo()
+        let model = makeModel(repository: repo, session: session)
+        let url = try writeSource("note.md", "\u{FEFF}# Original\n")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        XCTAssertTrue(model.open(url))
+        let id = try XCTUnwrap(model.currentDocID)
+        let draft = model.makeDraft()
+        XCTAssertEqual(draft.original, "# Original\n")
+        let changed = "# 新标题\n"
+        try model.saveEdit(changed, draft: draft, to: url)
+        let expected = Data([0xEF, 0xBB, 0xBF]) + Data(changed.utf8)
+        XCTAssertEqual(try Data(contentsOf: url), expected)
+        XCTAssertEqual(model.markdown, changed)
+        XCTAssertEqual(repo.loadContent(id: id), changed)
+        try model.saveEdit(changed, draft: model.makeDraft(), to: url)
+        XCTAssertEqual(try Data(contentsOf: url), expected)
+    }
+
+    func testBOMDraftDetectsExternalChangesAndPreservesBOMWhenSavingACopy() throws {
+        let model = makeModel()
+        let url = try writeSource("note.md", "\u{FEFF}Original")
+        let dir = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertTrue(model.open(url))
+        let draft = model.makeDraft()
+        for external in ["Original", "\u{FEFF}External"] {
+            try Data(external.utf8).write(to: url)
+            XCTAssertThrowsError(try model.saveEdit("Local", draft: draft, to: url)) {
+                XCTAssertTrue($0 is MarkdownDraft.Conflict)
+            }
+            XCTAssertEqual(try Data(contentsOf: url), Data(external.utf8))
+        }
+        let copy = dir.appendingPathComponent("copy.md")
+        try model.saveEdit("Local", draft: draft, to: copy)
+        XCTAssertEqual(try Data(contentsOf: copy), Data("\u{FEFF}Local".utf8))
+        XCTAssertEqual(model.markdown, "Local")
+    }
+
     func testEditingEqualContentDoesNotWriteToTheOtherSourceOrItsCache() throws {
         let (repo, session) = try makeRepo()
         let model = makeModel(repository: repo, session: session)

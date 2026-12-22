@@ -9,6 +9,24 @@ struct MarkdownDraft: Identifiable {
     let sourceURL: URL?
     let filename: String
     let original: String
+    private let bom: Data
+
+    init(documentID: UUID?, sourceURL: URL?, filename: String, original: String) {
+        self.documentID = documentID
+        self.sourceURL = sourceURL
+        self.filename = filename
+        self.original = original
+
+        // Foundation strips the UTF-8 BOM when reading text. Snapshot just the
+        // prefix so an external change to it during editing is also a conflict.
+        let marker = Data([0xEF, 0xBB, 0xBF])
+        if let sourceURL, let file = try? FileHandle(forReadingFrom: sourceURL) {
+            defer { try? file.close() }
+            bom = (try? file.read(upToCount: marker.count)) == marker ? marker : Data()
+        } else {
+            bom = Data()
+        }
+    }
 
     struct Conflict: LocalizedError {
         let path: String
@@ -22,10 +40,15 @@ struct MarkdownDraft: Identifiable {
         let target = url.resolvingSymlinksInPath()
         if target == sourceURL?.resolvingSymlinksInPath() {
             let current = try Data(contentsOf: target)
-            guard current.elementsEqual(original.utf8) else { throw Conflict(path: url.path) }
-            if current.elementsEqual(text.utf8) { return }
+            let body = current.dropFirst(bom.count)
+            guard current.starts(with: bom), body.elementsEqual(original.utf8) else {
+                throw Conflict(path: url.path)
+            }
+            if body.elementsEqual(text.utf8) { return }
         }
-        try text.write(to: target, atomically: true, encoding: .utf8)
+        var bytes = bom
+        bytes.append(contentsOf: text.utf8)
+        try bytes.write(to: target, options: .atomic)
     }
 }
 
