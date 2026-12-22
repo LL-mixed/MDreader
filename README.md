@@ -110,12 +110,13 @@ mdreader-tui path/to/file.md                         # 终端里读 .md
 cd windows
 dotnet build MDreader.sln -c Release          # 构建
 dotnet test MDreader.sln                       # xUnit 单测
-.\scripts\build.ps1                            # 出 self-contained 便携 zip
-.\scripts\install.ps1                          # 用户级安装：解压 + 注册 .md 关联
+.\scripts\build.ps1                            # 出 self-contained 便携 zip（自带 .NET + Windows App Runtime）
+.\scripts\install.ps1 -Source .\publish        # 用户级安装：复制到 %LOCALAPPDATA%\MDreader + 注册 .md 关联
 .\scripts\install.ps1 -SetDefault              # 注册后引导系统设置选默认
+.\scripts\install.ps1 -Uninstall               # 卸载（保留缓存库；-PurgeData 连缓存一起删）
 ```
 
-需 .NET 8 SDK，最低 Win10 1809（WebView2 运行时 Win10/11 预装）。便携 zip 解压即用、免装 runtime、免签名。编辑器可配置（`code` / `typora` 等命令，argv 直起不经 shell）；外部链接交默认浏览器。
+需 .NET 8 SDK，最低 Win10 1809（WebView2 运行时 Win10/11 预装），无需 Visual Studio。便携 zip 解压即用、自带运行时、免签名，包内附 `install.ps1`。安装只登记为「打开方式」候选，不改动现有默认打开方式。编辑器可配置（`code` / `typora` 等命令，argv 直起不经 shell）；外部链接交默认浏览器。
 
 ## 目录结构
 
