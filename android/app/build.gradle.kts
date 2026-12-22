@@ -14,6 +14,19 @@ val localProperties = Properties().apply {
     if (file.exists()) file.inputStream().use { load(it) }
 }
 
+// Stage only the two notices. The repository root must never be an asset directory.
+val noticeAssetsDir = layout.buildDirectory.dir("generated/noticeAssets")
+val noticeAssets = tasks.register<Sync>("syncNoticeAssets") {
+    val repo = rootProject.projectDir.parentFile
+    for (name in listOf("LICENSE", "THIRD_PARTY_NOTICES.md")) {
+        val source = repo.resolve(name)
+        inputs.file(source)
+        from(source)
+    }
+    into(noticeAssetsDir)
+}
+tasks.named("preBuild") { dependsOn(noticeAssets) }
+
 android {
     namespace = "com.mdreader"
     compileSdk = 34
@@ -75,6 +88,7 @@ android {
     sourceSets {
         getByName("main") {
             assets.srcDir(rootProject.projectDir.parentFile.resolve("shared"))
+            assets.srcDir(noticeAssetsDir)
         }
         getByName("test") {
             resources.srcDir(rootProject.projectDir.parentFile.resolve("shared/specs"))

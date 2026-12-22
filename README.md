@@ -169,3 +169,15 @@ MDreader 中 LL-mixed 的原创代码和文档采用 [MIT + NO CLAUDE（MITNC-1.
 再分发时请保留版权声明、许可声明和第 2 条的排除条款。
 
 第三方组件沿用各自的许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)。旧版本已授予的许可保持不变。
+
+各平台构建时自动带上仓库根目录的 `LICENSE` 和 `THIRD_PARTY_NOTICES.md`。
+
+| 发布包 | 两份文件的位置 |
+| --- | --- |
+| Android APK | `assets/` |
+| macOS 应用、ZIP 和 DMG | `MDreader.app/Contents/Resources/` |
+| Windows 便携 ZIP、Linux GUI 和 TUI 的 tar.gz | 解压后与可执行文件同级 |
+
+GitHub Release 创建前会逐字节核对包内文件。也可在 macOS 或 Linux 上运行
+`bash tools/check-release-notices.sh android path/to/app.apk`，平台参数可选
+`android`、`macos`（ZIP）、`windows`、`linux` 或 `tui`。

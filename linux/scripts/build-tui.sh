@@ -102,6 +102,7 @@ echo "▶ 归拢到 $OUTPUTS_DIR/"
 rm -rf "$OUTPUTS_DIR"
 mkdir -p "$OUTPUTS_DIR"
 cp "$BUILT" "$OUTPUTS_DIR/$BIN_NAME"
+cp "$LINUX_DIR/../LICENSE" "$LINUX_DIR/../THIRD_PARTY_NOTICES.md" "$OUTPUTS_DIR/"
 chmod +x "$OUTPUTS_DIR/$BIN_NAME"
 mv "$BUILD_LOG" "$OUTPUTS_DIR/build.log"
 
@@ -110,8 +111,8 @@ if [[ $MAKE_TAR = 1 ]]; then
     TAR_NAME="$BIN_NAME-$VERSION-$ARCH.tar.gz"
     TAR_PATH="$OUTPUTS_DIR/$TAR_NAME"
     echo "▶ 打 tarball: $TAR_NAME"
-    # 只打二进制本身（TUI 是单文件，无外部资源依赖）
-    tar -C "$OUTPUTS_DIR" -czf "$TAR_PATH" "$BIN_NAME"
+    tar -C "$OUTPUTS_DIR" -czf "$TAR_PATH" "$BIN_NAME" LICENSE THIRD_PARTY_NOTICES.md
+    bash "$LINUX_DIR/../tools/check-release-notices.sh" tui "$TAR_PATH"
     TAR_SIZE="$(du -h "$TAR_PATH" | cut -f1)"
     echo "  → $TAR_PATH ($TAR_SIZE)"
 fi

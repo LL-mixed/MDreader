@@ -21,6 +21,10 @@ targets:
       - path: ../shared
         type: folder
         name: shared
+      - path: ../LICENSE
+        buildPhase: resources
+      - path: ../THIRD_PARTY_NOTICES.md
+        buildPhase: resources
     info:
       path: MDreader/Info.plist
       properties:

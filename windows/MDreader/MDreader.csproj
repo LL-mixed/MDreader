@@ -29,6 +29,9 @@
        window at this copy at runtime (AppWindow.SetIcon), so it has to sit next to the exe. -->
   <ItemGroup>
     <None Update="Assets\app.ico" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\LICENSE;..\..\THIRD_PARTY_NOTICES.md"
+          Link="%(Filename)%(Extension)"
+          CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
   </ItemGroup>
 
   <!-- Pinned to the versions resolved and verified on .NET SDK 8.0.428 (2026-12). The Windows

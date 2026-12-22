@@ -6,6 +6,13 @@ LL-mixed 的原创代码和文档以根目录的 `LICENSE`（MITNC-1.0）为准�
 `LicenseRef-MITNC-1.0`，Linux 和 TUI 的 Cargo 清单通过 `license-file` 引用同一文件。
 保留第三方资源的原始许可和版权声明，更新内置依赖时同步核对 `THIRD_PARTY_NOTICES.md`。
 
+各平台打包时从仓库根目录直接取 `LICENSE` 和 `THIRD_PARTY_NOTICES.md`，不得维护副本。
+Android 放在 APK 的 `assets/`，macOS 放在 `MDreader.app/Contents/Resources/`（随 ZIP 和 DMG 分发），
+Linux GUI、TUI 和 Windows 放在包根目录，与可执行文件同级。两份文件统一使用 LF。
+GitHub Release 创建前用 `bash tools/check-release-notices.sh 平台 包路径` 逐字节校验，
+缺失或不一致时中止发布。临时打包验证使用系统临时目录下的 `mdreader-packaging.XXXXXX`
+隔离副本，验证后清理，保留原有分发目录。
+
 ## 项目目标
 
 跨平台（Android + macOS + Linux）的 **Markdown 阅读器**。阅读界面只读，macOS 另提供基础纯文本编辑。核心价值：
@@ -141,9 +148,10 @@ xcodebuild -project MDreader.xcodeproj -scheme MDreader -configuration Debug -de
 xcodebuild -project MDreader.xcodeproj -scheme MDreader -destination 'platform=macOS' test
 ```
 
-**共享渲染器**（在仓库根目录）：
+**共享渲染器与发布包校验**（在仓库根目录，打包校验测试使用 Bash、tar、zip 和 unzip）：
 ```
 node --test shared/render/render.test.js
+node --test tools/check-release-notices.test.js
 ```
 
 **Linux**（在 `linux/` 下，GUI 需 `libgtk-4-dev` + `libwebkitgtk-6.0-dev`，Rust ≥ 1.74）：

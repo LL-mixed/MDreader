@@ -37,7 +37,7 @@ jobs:
         run: cargo build --release --manifest-path linux/Cargo.toml
 
       - name: 打包
-        run: tar -czf mdreader-linux-amd64.tar.gz -C linux/target/release mdreader
+        run: tar -czf mdreader-linux-amd64.tar.gz LICENSE THIRD_PARTY_NOTICES.md -C linux/target/release mdreader
 
       - uses: actions/upload-artifact@v5
         with:
@@ -139,9 +139,19 @@ jobs:
     needs: [build-linux, build-macos, build-android, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+
       - uses: actions/download-artifact@v5
         with:
           path: artifacts
+
+      - name: 核对各发布包中的许可证和第三方声明
+        run: |
+          node --test tools/check-release-notices.test.js
+          bash tools/check-release-notices.sh linux artifacts/mdreader-linux/*.tar.gz
+          bash tools/check-release-notices.sh macos artifacts/mdreader-macos/*.zip
+          bash tools/check-release-notices.sh android artifacts/mdreader-android/*.apk
+          bash tools/check-release-notices.sh windows artifacts/mdreader-windows/*.zip
 
       - name: 创建 Release 并上传产物
         uses: softprops/action-gh-release@v2
