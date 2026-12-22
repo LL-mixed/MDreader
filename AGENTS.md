@@ -91,7 +91,7 @@ MDreader/
 │   │   ├── MDreader.csproj        # unpackaged；shared/render 作 render/ Content 复制；EnableMsixTooling 必须为 true
 │   │   ├── Assets/app.ico         # 应用图标（make-icon.ps1 生成，入库）
 │   │   ├── SplitterBar.cs         # 侧栏/正文分隔条（WinUI 3 无内置 GridSplitter）
-│   │   ├── Render/                # WebView2 + BridgeShim（mdreaderNative）+ Payload + Preprocess + Outline
+│   │   ├── Render/                # WebView2 + BridgeShim（mdreaderNative）+ Payload + Preprocess + Outline + RendererUrl
 │   │   ├── Store/                 # DocRepository(Sqlite) / DocStore / Session/Zoom/Settings
 │   │   └── Util/                  # ContentHash / SvgGuard / MermaidFence / Fence / Titles / DateBuckets
 │   ├── MDreader.Tests/            # xUnit 单测（向量对齐 Rust/Swift）；不放 UseWinUI
@@ -173,6 +173,7 @@ dotnet test MDreader.sln                       # xUnit 单测（向量对齐 Rus
 - 含中文的 `.ps1` 必须存为 **UTF-8 with BOM**：Windows 自带的 PowerShell 5.1 对无 BOM 文件按 ANSI 解码，会把换行并入注释而报语法错误。
 - `install.ps1` 绝不能对已存在的注册表键 `New-Item -Force`（会重建键、清空其它程序在 `.md\OpenWithProgids` 下的登记），只增改 `MDreader.md` 自己的值。
 - 未打包的 WinUI 3 窗口自身不带图标（`WM_GETICON` 为空）：标题栏显示系统默认图标，而任务栏取 exe 内嵌图标，两者对不上。窗口构造时必须 `AppWindow.SetIcon` 指向输出目录里的 `Assets\app.ico`。
+- 导航守卫（`NavigationStarting` / `NavigationCompleted`）判定渲染页必须忽略 fragment 与 query（`RendererUrl.IsPage`）：点过文内 `#` 链接后页面 URL 是 `…/index.html#xxx`，整串比较会把随后的 reload 当成外部链接取消并交给系统浏览器，即使刷新完成也不重新注入 payload（白屏）。
 
 Windows 端本地 macOS/Linux 无法 build（WinUI 3/WebView2 仅 Windows），验证走 `.github/workflows/windows-ci.yml`（push 触发 `dotnet build` + `dotnet test`）。
 
@@ -245,8 +246,9 @@ macOS 大纲失效判断统一放在 Markdown 正文变化处；重复打开、�
 6. **WM6 发布**：`build.ps1`（self-contained zip）+ `install.ps1`/`-Source`/`-SetDefault`/`-Uninstall`/`-PurgeData`（注册 `.md` ProgId + `Applications\MDreader.exe` + 开始菜单快捷方式）+ 应用图标（`make-icon.ps1`）+ 外部编辑器（`Process.Start`，argv 直起）+ PDF 导出（`PrintToPdfAsync`）+ 关于（`ContentDialog`）+ `release.yml` 的 `build-windows` job 直接调用 `build.ps1`。
    - **有意分歧（非缺陷）**：① 默认应用 `-SetDefault` 无法静默（Win10/11 `UserChoice` hash 保护），仅注册关联 + 引导用户在系统设置确认；② 外部链接交默认浏览器（对齐 Linux）；③ 发布为便携 zip（self-contained），非 MSIX（免签名，对齐 Linux `install.sh`）；④ 卸载默认保留缓存库（安装目录即数据目录）。
    - **状态（2026-12-14 实测：Windows 11 26300 / .NET SDK 8.0.428 / Windows App SDK 1.8.260921001 / WebView2 Runtime 158）**：`dotnet build` 0 错误，77 个 xUnit 单测全绿；`build.ps1` 产出 87.8MB zip；`install.ps1` 装入 `%LOCALAPPDATA%\MDreader` 并从安装位置启动验证通过（路径含空格与中文的 `.md`、KaTeX/表格/代码高亮/任务列表、深色主题、库列表与会话恢复、大纲切换与点击跳转、Ctrl+小键盘+/−/0 缩放、关于对话框、标题栏与任务栏图标一致）。Windows CI 待 push 后首次运行。
+   - **状态（2026-12-22，rebase 到带新渲染器的 master 之后）**：新 `render.js`（GitHub 风格 slug id、文内 `#fragment` 链接）在 WebView2 Runtime 159 下工作正常；修掉点过文内链接后 reload 失效的守卫漏洞（见硬约束）。单 WebView 切换文档时先清掉上一篇留在 URL 里的 `#fragment` 并回到顶部：`render.js` 每次渲染都会 `restoreCurrentFragment()`，否则下一篇会被带到同名锚点，同一篇重新渲染也会被拉回旧锚点；reload / 主题变化 / 从源刷新同一篇则保持当前位置。`dotnet build` 0 错误，95 个 xUnit 单测全绿（SDK 8.0.428 与 10.0.405 各一遍）；`build.ps1` 产出 87.8MB zip；`install.ps1` 重装后已安装文件与发布产物逐字节一致，缓存库与注册表项前后不变。重装后没有启动验证（会在正在使用的桌面上抢焦点），真实窗口里的 F5 与切换文档留待人工确认。
    - **首次在 Windows 上实编时修掉的移植缺陷**（原代码从未在 Windows 上编译过）：① `GridSplitter` 不在 WinUI 3（属 Community Toolkit）→ 自写 `SplitterBar`；② Windows App SDK 1.5 与 WebView2 SDK 类型冲突（CS0433）→ 升 1.8；③ `{ThemeResource AppBarBackground}` 键不存在、运行时才崩 → `LayerFillColorDefaultBrush`；④ `CoreWebView2.ZoomFactor` / `new CoreWebView2PrintSettings()` 不存在 → CSS zoom / `Environment.CreatePrintSettings()`；⑤ `EnableMsixTooling=false` 时 PRI 不进发布产物 → 启动即 `0xC000027B`；⑥ 测试工程带 `UseWinUI` 导致依赖不复制到输出、测试宿主起不来；⑦ `install.ps1` 对已存在的 `.md` 键 `New-Item -Force` 会清空其它程序的登记；⑧ `DocRepository.QueryFirstOrDefault` 局部变量重名；⑨ 主题写死浅色、启动打开文档后不刷新库列表、外部链接在阅读器 WebView 内导航。
-   - **待人工确认**（自动化验证会在正在使用的桌面上抢焦点、注入键鼠，不再用脚本做）：分隔条拖拽调宽；焦点在正文内时按 F5 重载会先重读源文件。
+   - **待人工确认**（自动化验证会在正在使用的桌面上抢焦点、注入键鼠，不再用脚本做）：分隔条拖拽调宽；焦点在正文内时按 F5 重载会先重读源文件；点过文内 `#` 链接后按 F5 应正常重载并回到该锚点，随后切到另一篇应从顶部开始（守卫与注入逻辑已由离屏 WebView2 探针验证）。
    - **已知行为（与 macOS 一致，非缺陷）**：无文件监听；同一文件内容变化后再次打开会在「库」里新增一条（去重键是内容哈希，非路径）。
 
 ## 编码约定

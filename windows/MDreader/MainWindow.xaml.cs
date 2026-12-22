@@ -38,8 +38,10 @@ public sealed partial class MainWindow : Window
         "  });" +
         "})();";
 
-    /// <summary>URL of the bundled renderer page (app.local is mapped to the bundled render/ folder).</summary>
-    private const string RenderUrl = "https://app.local/index.html";
+    // Drops the previous document's #fragment and scroll offset before another one renders
+    // (see InjectPayloadAsync).
+    private const string PageResetScript =
+        "if(location.hash){history.replaceState(null,'',location.pathname);}window.scrollTo(0,0);";
 
     private const double SidebarDefaultWidth = 300;
 
@@ -62,6 +64,10 @@ public sealed partial class MainWindow : Window
     private string? _currentBaseDir;
     private bool _navigating;
     private bool _pageLoaded;
+
+    // Document the page shows right now. Showing a different one resets the page first.
+    private bool _renderedOnce;
+    private Guid? _renderedId;
 
     private bool _splitterDrag;
     private double _splitterStartX;
@@ -171,12 +177,14 @@ public sealed partial class MainWindow : Window
 
     /// <summary>
     /// Only the renderer page loads in this WebView. Web links in the document go to the system
-    /// browser instead of replacing the reader (same policy as the Linux port).
+    /// browser instead of replacing the reader (same policy as the Linux port). The page is
+    /// matched without its fragment: an in-document link leaves one on the URL, and the next
+    /// reload arrives here as <c>…/index.html#install</c>.
     /// </summary>
     private void OnNavigationStarting(
         object? sender, Microsoft.Web.WebView2.Core.CoreWebView2NavigationStartingEventArgs e)
     {
-        if (e.Uri != RenderUrl
+        if (!RendererUrl.IsPage(e.Uri)
             && (e.Uri.StartsWith("http://") || e.Uri.StartsWith("https://")))
         {
             e.Cancel = true;
@@ -203,16 +211,26 @@ public sealed partial class MainWindow : Window
             // OnNavigationCompleted renders whatever is current when the page is up.
             if (_navigating) return;
             _navigating = true;
-            WebView.CoreWebView2.Navigate(RenderUrl);
+            WebView.CoreWebView2.Navigate(RendererUrl.Page);
             return;
         }
         await InjectPayloadAsync();
     }
 
-    private async Task InjectPayloadAsync() =>
+    // render.js scrolls to whatever #fragment the page URL carries, and the URL as well as the
+    // scroll offset outlive the document on this single WebView (macOS gives every tab a fresh
+    // one). Showing a different document therefore starts from a clean page, while re-rendering
+    // the same one — reload, theme change, refresh from source — keeps its position.
+    private async Task InjectPayloadAsync()
+    {
+        var switched = _renderedOnce && _currentId != _renderedId;
+        _renderedOnce = true;
+        _renderedId = _currentId;
         await WebView.CoreWebView2.ExecuteScriptAsync(
+            (switched ? PageResetScript : "") +
             "window.__mdrPayload = " + PayloadBuilder.BuildJson(_currentMarkdown ?? "", dark: IsDarkTheme, _currentBaseDir) +
             "; if(window.MDreader){window.MDreader.render();}");
+    }
 
     // The page follows the window's effective theme, which tracks the system light/dark setting.
     private bool IsDarkTheme => Root.ActualTheme == ElementTheme.Dark;
@@ -225,7 +243,7 @@ public sealed partial class MainWindow : Window
     private async void OnNavigationCompleted(
         object? sender, Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs e)
     {
-        if (WebView.CoreWebView2.Source != RenderUrl) return;
+        if (!RendererUrl.IsPage(WebView.CoreWebView2.Source)) return;
         _navigating = false;
         try
         {
