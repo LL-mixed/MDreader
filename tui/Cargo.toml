@@ -3,7 +3,7 @@ name = "mdreader-tui"
 version = "0.1.0"
 edition = "2021"
 description = "MDreader — cross-platform terminal Markdown reader (macOS/Linux)"
-license = "MIT"
+license-file = "../LICENSE"
 authors = ["Liang Li"]
 
 [lib]

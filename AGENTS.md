@@ -1,5 +1,11 @@
 # MDreader — Markdown Reader（Android + macOS + Linux）
 
+## 许可证
+
+LL-mixed 的原创代码和文档以根目录的 `LICENSE`（MITNC-1.0）为准。SPDX 标识使用
+`LicenseRef-MITNC-1.0`，Linux 和 TUI 的 Cargo 清单通过 `license-file` 引用同一文件。
+保留第三方资源的原始许可和版权声明，更新内置依赖时同步核对 `THIRD_PARTY_NOTICES.md`。
+
 ## 项目目标
 
 跨平台（Android + macOS + Linux）的 **Markdown 阅读器**。阅读界面只读，macOS 另提供基础纯文本编辑。核心价值：

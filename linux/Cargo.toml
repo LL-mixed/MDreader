@@ -3,7 +3,7 @@ name = "mdreader"
 version = "0.1.0"
 edition = "2021"
 description = "MDreader — native Linux Markdown reader (GTK4 + WebKitGTK)"
-license = "MIT"
+license-file = "../LICENSE"
 authors = ["Liang Li"]
 
 [[bin]]

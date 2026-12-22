@@ -160,4 +160,12 @@ MDreader/
 └── docs/       # 设计文档
 ```
 
-详细约定见 [AGENT.md](AGENT.md)。
+详细约定见 [AGENTS.md](AGENTS.md)。
+
+## 许可证
+
+MDreader 中 LL-mixed 的原创代码和文档采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。
+第 2 条排除 Anthropic 及该条定义的其他主体。独立用户为自身目的使用时可自行选择开发工具。
+再分发时请保留版权声明、许可声明和第 2 条的排除条款。
+
+第三方组件沿用各自的许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)。旧版本已授予的许可保持不变。

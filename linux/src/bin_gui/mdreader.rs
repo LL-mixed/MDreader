@@ -11,8 +11,8 @@ use gio::prelude::*;
 use gio::SimpleAction;
 use gtk::prelude::*;
 use gtk::{
-    AboutDialog, Align, Application, Box as GtkBox, ComboBoxText, Entry, Label, License,
-    Orientation, Window as GtkWindow,
+    AboutDialog, Align, Application, Box as GtkBox, ComboBoxText, Entry, Label, Orientation,
+    Window as GtkWindow,
 };
 
 use mdreader_core::context::{AppContext, InitialDoc};
@@ -207,7 +207,7 @@ fn setup_app_menu(app: &Application, ctx: &Arc<AppContext>) {
     app.set_accels_for_action("app.preferences", &["<Primary>comma"]);
 }
 
-/// Native About dialog: name, version+git hash, description+build time, authors, MIT license.
+/// Native About dialog: name, version+git hash, description+build time, authors, license.
 fn show_about(app: &Application) {
     let dlg = AboutDialog::new();
     dlg.set_program_name(Some("MDreader"));
@@ -216,7 +216,7 @@ fn show_about(app: &Application) {
         "{}\n构建时间：{}",
         build_info::DESCRIPTION, build_info::build_time()
     )));
-    dlg.set_license_type(License::MitX11);
+    dlg.set_license(Some(include_str!("../../../LICENSE")));
     let authors: Vec<&str> = build_info::AUTHORS
         .split(':')
         .map(str::trim)
